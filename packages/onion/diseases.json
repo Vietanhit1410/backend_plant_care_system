@@ -1,0 +1,6 @@
+{
+  "purple_blotch": { "name": "Bệnh Đốm Tím", "threshold": 0.7 },
+  "root_rot": { "name": "Bệnh Thối Rễ", "threshold": 0.8 },
+  "wilting": { "name": "Héo rũ do thiếu nước", "threshold": 0.6 },
+  "pest_damage": { "name": "Sâu ăn lá", "threshold": 0.5 }
+}

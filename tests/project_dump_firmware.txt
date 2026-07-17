@@ -1,0 +1,2317 @@
+PROJECT TREE
+================================================================================
+leeva_datn
+├── include
+│   ├── board
+│   │   ├── board_esp32_cam.h
+│   │   └── board_esp32_dev.h
+│   ├── config
+│   │   └── device_config.h
+│   └── README
+├── lib
+│   ├── shared
+│   │   ├── DeviceConfig.h
+│   │   └── WifiConfigPayload.h
+│   └── README
+├── src
+│   ├── esp32cam
+│   │   ├── camera
+│   │   │   ├── camera.cpp
+│   │   │   └── camera.h
+│   │   ├── network
+│   │   │   ├── http
+│   │   │   │   ├── HttpManager.cpp
+│   │   │   │   └── HttpManager.h
+│   │   │   └── NetworkManager
+│   │   │       ├── NetworkManager.cpp
+│   │   │       └── NetworkManager.h
+│   │   └── main.cpp
+│   ├── esp32dev
+│   │   ├── irrigation
+│   │   │   ├── irrigation.cpp
+│   │   │   └── irrigation.h
+│   │   ├── network
+│   │   │   ├── MqttManager
+│   │   │   │   ├── MqttManager.cpp
+│   │   │   │   └── MqttManager.h
+│   │   │   └── NetworkManager
+│   │   │       ├── NetworkManager.cpp
+│   │   │       └── NetworkManager.h
+│   │   ├── relay
+│   │   │   ├── relay.cpp
+│   │   │   └── relay.h
+│   │   ├── servo
+│   │   │   ├── servo.cpp
+│   │   │   └── servo.h
+│   │   ├── soil_moisture
+│   │   │   ├── soil_moisture.cpp
+│   │   │   └── soil_moisture.h
+│   │   └── main.cpp
+│   └── main.cpp
+├── platformio.ini
+
+
+================================================================================
+SOURCE FILES
+================================================================================
+
+================================================================================
+FILE: platformio.ini
+================================================================================
+
+[platformio]
+default_envs = esp32dev
+
+; =====================================================
+; ESP32 DEV NODE
+; =====================================================
+
+[env:esp32dev]
+platform = espressif32
+board = esp32dev
+framework = arduino
+
+monitor_speed = 115200
+upload_speed = 921600
+upload_port = COM7
+monitor_port = COM7
+build_src_filter =
+    +<esp32dev/*>
+    -<esp32cam/*>
+
+lib_deps =
+    knolleary/PubSubClient
+    madhephaestus/ESP32Servo @ ^3.2.1
+    bblanchon/ArduinoJson
+    bbx10/DNSServer @ ^1.1.0
+
+build_flags =
+    -D DEVICE_ESP32DEV
+
+
+; =====================================================
+; ESP32-CAM NODE
+; =====================================================
+
+[env:esp32cam]
+platform = espressif32
+board = esp32cam
+framework = arduino
+
+monitor_speed = 115200
+upload_speed = 921600
+monitor_rts = 0
+monitor_dtr = 0
+; Cấu hình cổng cứng (Thay COM8 bằng cổng thực tế của bạn)
+upload_port = COM8
+monitor_port = COM8
+board_build.partitions = huge_app.csv
+
+build_src_filter =
+    +<esp32cam/*>
+    -<esp32dev/*>
+
+lib_deps =
+    knolleary/PubSubClient
+    bblanchon/ArduinoJson
+    bbx10/DNSServer @ ^1.1.0
+
+build_flags =
+    -D DEVICE_ESP32CAM
+    -DBOARD_HAS_PSRAM
+
+
+================================================================================
+FILE: lib\shared\DeviceConfig.h
+================================================================================
+
+#ifndef DEVICE_CONFIG_H
+#define DEVICE_CONFIG_H
+
+// Tự động nhận diện ID dựa trên môi trường Build trong platformio.ini
+#ifdef DEVICE_ESP32DEV
+    #define BOARD_ID "VA_ONION_01"
+#elif defined(DEVICE_ESP32CAM)
+    #define BOARD_ID "VA_ONION_01"
+#else
+    #define BOARD_ID "unknown_node"
+#endif
+
+#endif // DEVICE_CONFIG_H
+
+================================================================================
+FILE: lib\shared\WifiConfigPayload.h
+================================================================================
+
+#ifndef WIFI_CONFIG_PAYLOAD_H
+#define WIFI_CONFIG_PAYLOAD_H
+
+#include <Arduino.h>
+
+#define SYSTEM_SECRET "ONION_SECURE_123"
+
+#define CMD_SEND_CONFIG 1
+#define CMD_RESET_NETWORK 2
+#define CMD_REPORT_IP 3
+
+// Gói tin cấu hình mạng (Size lớn)
+typedef struct struct_wifi_config {
+    char system_secret[16];
+    char master_id[16];
+    uint8_t command_type;
+    char ssid[32];
+    char password[64];
+    char slave_ip[16];
+} struct_wifi_config;
+
+// Gói tin lệnh điều khiển ESP-NOW (Size 16 bytes)
+typedef struct struct_cmd_message {
+    char command[16]; // "capture"
+    char id_log[64];  // "ESP32_01_20240320153005"
+} struct_cmd_message;
+
+
+#endif
+
+================================================================================
+FILE: src\esp32cam\camera\camera.cpp
+================================================================================
+
+#include "camera.h"
+#include "board/board_esp32_cam.h" // Chứa định nghĩa chân của ESP32-CAM
+
+CameraController::CameraController() {}
+
+bool CameraController::begin() {
+    camera_config_t config;
+    
+    config.ledc_channel = LEDC_CHANNEL_0;
+    config.ledc_timer   = LEDC_TIMER_0;
+    config.pin_d0       = Board::CAM_PIN_D0;
+    config.pin_d1       = Board::CAM_PIN_D1;
+    config.pin_d2       = Board::CAM_PIN_D2;
+    config.pin_d3       = Board::CAM_PIN_D3;
+    config.pin_d4       = Board::CAM_PIN_D4;
+    config.pin_d5       = Board::CAM_PIN_D5;
+    config.pin_d6       = Board::CAM_PIN_D6;
+    config.pin_d7       = Board::CAM_PIN_D7;
+    config.pin_xclk     = Board::CAM_PIN_XCLK;
+    config.pin_pclk     = Board::CAM_PIN_PCLK;
+    config.pin_vsync    = Board::CAM_PIN_VSYNC;
+    config.pin_href     = Board::CAM_PIN_HREF;
+    config.pin_sccb_sda = Board::CAM_PIN_SIOD;
+    config.pin_sccb_scl = Board::CAM_PIN_SIOC;
+    config.pin_pwdn     = Board::CAM_PIN_PWDN;
+    config.pin_reset    = Board::CAM_PIN_RESET;
+
+    // SỬA ĐỔI QUAN TRỌNG: Giảm xung nhịp từ 20MHz xuống 10MHz để mắt cam rẻ tiền không bị treo
+    config.xclk_freq_hz = 10000000;
+    config.pixel_format = PIXFORMAT_JPEG;
+    config.grab_mode    = CAMERA_GRAB_LATEST;
+
+    // SỬA ĐỔI QUAN TRỌNG: Hạ chất lượng ảnh xuống 1 mức và chỉ dùng 1 Buffer để giảm tải PSRAM
+    if (psramFound()) {
+        config.frame_size = FRAMESIZE_VGA; // 640x480
+        config.jpeg_quality = 12;          // Số càng lớn chất lượng càng thấp (10->12 là an toàn)
+        config.fb_count = 1;               // Chỉ dùng 1 Buffer để tránh phân mảnh RAM
+    } else {
+        config.frame_size = FRAMESIZE_VGA;
+        config.jpeg_quality = 15;
+        config.fb_count = 1;
+    }
+
+    // Khởi tạo camera
+    esp_err_t err = esp_camera_init(&config);
+    if (err != ESP_OK) {
+        Serial.printf("❌ Camera init failed with error 0x%x\n", err);
+        return false;
+    }
+    sensor_t *s = esp_camera_sensor_get();
+    if (s) {
+        s->set_vflip(s, 1);    // Lật dọc (Vertical Flip)
+        s->set_hmirror(s, 1);  // Lật ngang (Horizontal Mirror)
+    }
+    Serial.println("✅ Camera init SUCCESS!");
+    return true;
+}
+
+camera_fb_t* CameraController::capture() {
+    // Ép cảm biến thức dậy và ổn định ánh sáng trước khi chụp 100ms
+    sensor_t *s = esp_camera_sensor_get();
+    if(s) s->set_brightness(s, 0);
+    delay(200);
+
+    camera_fb_t* fb = esp_camera_fb_get();
+
+    if (!fb) {
+        Serial.println("❌ Camera capture failed! (Buffer rong)");
+        // Cố gắng reset phần mềm camera nếu chụp xịt
+        esp_camera_fb_return(fb);
+    }
+    return fb;
+}
+
+void CameraController::freeFrame(camera_fb_t* fb) {
+    if (fb) {
+        esp_camera_fb_return(fb);
+    }
+}
+
+void CameraController::setFramesize(framesize_t size) {
+    sensor_t *s = esp_camera_sensor_get();
+    if (s) s->set_framesize(s, size);
+}
+
+void CameraController::setQuality(int quality) {
+    sensor_t *s = esp_camera_sensor_get();
+    if (s) s->set_quality(s, quality);
+}
+
+================================================================================
+FILE: src\esp32cam\camera\camera.h
+================================================================================
+
+#ifndef CAMERA_CONTROLLER_H
+#define CAMERA_CONTROLLER_H
+
+#include <Arduino.h>
+#include "esp_camera.h"
+
+/**
+ * @brief Lớp điều khiển phần cứng Camera (Chỉ lo việc chụp và cấu hình, không lo truyền tải mạng)
+ */
+class CameraController {
+public:
+    CameraController();
+
+    // Khởi tạo camera với cấu hình chân từ file board_esp32_cam.h
+    bool begin();
+
+    // Chụp một bức ảnh và trả về con trỏ chứa dữ liệu ảnh.
+    // LƯU Ý: Phải gọi freeFrame() sau khi sử dụng xong để tránh tràn bộ nhớ!
+    camera_fb_t* capture();
+
+    // Giải phóng bộ nhớ của bức ảnh sau khi đã gửi qua mạng xong
+    void freeFrame(camera_fb_t* fb);
+
+    // Một số hàm tiện ích để tinh chỉnh cấu hình
+    void setFramesize(framesize_t size); // VD: FRAMESIZE_VGA, FRAMESIZE_QVGA
+    void setQuality(int quality);        // 10-63 (Thấp hơn là chất lượng cao hơn)
+
+};
+
+#endif // CAMERA_CONTROLLER_H
+
+================================================================================
+FILE: src\esp32cam\main.cpp
+================================================================================
+
+#include <Arduino.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+
+#include "DeviceConfig.h"
+#include "esp32cam/camera/camera.h"
+#include "esp32cam/network/http/HttpManager.h"
+#include "esp32cam/network/NetworkManager/NetworkManager.h"
+
+NetworkManager network;
+CameraController cam;
+HttpManager httpApp(&cam);
+
+// Cờ lệnh từ NetworkManager.cpp (ESP-NOW)
+volatile bool streamStartRequested = false;
+volatile bool streamStopRequested = false;
+
+void setup() {
+    Serial.begin(115200);
+    WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+
+    cam.begin();
+    httpApp.begin();
+    network.begin();
+    WiFi.setSleep(false);
+}
+
+void loop() {
+    network.handle();
+
+    // KIỂM TRA LỆNH STREAM TỪ APP
+    if (streamStartRequested) {
+        streamStartRequested = false;
+        streamStopRequested = false; // Dọn cờ cũ
+
+        // Hàm này sẽ chiếm quyền và lặp vô tận, cho đến khi có sóng ESP-NOW chen ngang đổi cờ Stop
+        httpApp.pushStream();
+    }
+
+    // Đảm bảo cờ Stop luôn được xóa rác
+    if (streamStopRequested) {
+        streamStopRequested = false;
+    }
+
+    if (network.isUpdateServerRequested()) {
+        String newHost = network.getNewHost();
+        httpApp.setHost(newHost);
+    }
+
+    if (network.isCaptureRequested()) {
+        if (WiFi.status() == WL_CONNECTED) {
+            Serial.println("\n[MAIN] 📸 Nhan lenh Capture! Dang thuc thi...");
+            httpApp.uploadImage(network.getCaptureLogId());
+        }
+    }
+}
+
+================================================================================
+FILE: src\esp32cam\network\http\HttpManager.cpp
+================================================================================
+
+#include "HttpManager.h"
+// Thêm dòng này ở đầu file hoặc trên hàm pushStream()
+extern volatile bool captureRequested;
+extern volatile bool streamStopRequested;
+HttpManager::HttpManager(CameraController* cameraController) {
+    cam = cameraController;
+}
+
+void HttpManager::begin() {
+    prefs.begin("server", false);
+    // Nếu chưa có, lấy tạm cái trycloudflare giả để tránh lỗi null
+    host = prefs.getString("host", "fallback.trycloudflare.com");
+    Serial.println("[HTTP] Host upload hien tai: " + host);
+}
+
+void HttpManager::setHost(const String& newHost) {
+    host = newHost;
+    prefs.putString("host", host);
+    Serial.println("[HTTP] Da LUU VINH VIEN Host moi vao Flash: " + host);
+}
+
+void HttpManager::uploadImage(const String& logId) {
+    // 1. Chụp ảnh
+    camera_fb_t* fb = cam->capture();
+    if (!fb) {
+        Serial.println("❌ [HTTP] Khong the chup anh!");
+        return;
+    }
+
+    Serial.printf("📸 [HTTP] Da chup anh. Size: %u bytes. RAM con: %u\n", fb->len, ESP.getFreeHeap());
+
+    // 2. Cấu hình WiFiClientSecure mạnh mẽ hơn cho Cloudflare
+    WiFiClientSecure client;
+    client.setInsecure(); // Bỏ qua xác thực chứng chỉ
+
+    client.setHandshakeTimeout(15000);
+    client.setTimeout(15000);
+
+    Serial.println("[HTTP] Dang ket noi Backend...");
+
+    // Dùng biến host thay vì hằng số cố định
+    if (!client.connect(host.c_str(), httpsPort)) {
+        Serial.println("❌ [HTTP] Loi: Khong the ket noi den Backend!");
+        cam->freeFrame(fb);
+        return;
+    }
+
+    // 3. Chuẩn bị cấu trúc Multipart Form-Data
+    String boundary = "----ONIONBoundary";
+
+    String head = "--" + boundary + "\r\n";
+    head += "Content-Disposition: form-data; name=\"id_device\"\r\n\r\n";
+    head += deviceId + "\r\n";
+    head += "--" + boundary + "\r\n";
+    head += "Content-Disposition: form-data; name=\"id_log\"\r\n\r\n";
+    head += logId + "\r\n";
+    head += "--" + boundary + "\r\n";
+    head += "Content-Disposition: form-data; name=\"image\"; filename=\"plant.jpg\"\r\n";
+    head += "Content-Type: image/jpeg\r\n\r\n";
+
+    String tail = "\r\n--" + boundary + "--\r\n";
+
+    uint32_t totalLen = head.length() + fb->len + tail.length();
+    Serial.printf("[HTTP] Content-Length = %u\n", totalLen);
+
+    // 4. Gửi HTTP Headers
+    client.print("POST " + endpoint + " HTTP/1.1\r\n");
+    client.print("Host: " + host + "\r\n"); // Sử dụng biến host ở Header
+    client.print("Connection: close\r\n");
+    client.print("Content-Length: " + String(totalLen) + "\r\n");
+    client.print("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n");
+    client.print("\r\n");
+
+    // 5. Gửi dữ liệu (Gửi Header -> Gửi Ảnh theo Chunk -> Gửi Tail)
+    client.print(head);
+
+    const size_t chunkSize = 1024;
+    for (size_t pos = 0; pos < fb->len; pos += chunkSize) {
+        size_t len = (pos + chunkSize > fb->len) ? (fb->len - pos) : chunkSize;
+        client.write(fb->buf + pos, len);
+    }
+
+    client.print(tail);
+
+    cam->freeFrame(fb);
+    Serial.println("[HTTP] Đã đẩy data lên mạng. Chờ Server phản hồi...");
+
+    // 6. Chờ và đọc phản hồi từ Server
+    unsigned long waitStart = millis();
+    bool headersPassed = false;
+    String responseBody = "";
+
+    while (!client.available()) {
+        if (millis() - waitStart > 15000) {
+            Serial.println("❌ [HTTP] Timeout! Server không phản hồi.");
+            client.stop();
+            return;
+        }
+        delay(10);
+    }
+
+    Serial.println("\n--- SERVER RESPONSE ---");
+    while (client.connected() || client.available()) {
+        if (client.available()) {
+            String line = client.readStringUntil('\n');
+            line.trim();
+
+            if (line.length() == 0) {
+                headersPassed = true;
+            } else if (!headersPassed) {
+                // Serial.println("[Header] " + line); // Bỏ comment nếu muốn soi Header
+            } else {
+                responseBody += line;
+            }
+        }
+    }
+
+    client.stop();
+
+    Serial.println("\n[HTTP] Body: " + responseBody);
+    Serial.println("--- KẾT THÚC UPLOAD ---\n");
+}
+extern volatile bool streamStopRequested;
+
+void HttpManager::pushStream() {
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(5000);
+
+    Serial.println("\n🟢 [STREAM] Dang ket noi Backend de Push Video...");
+    if (!client.connect(host.c_str(), 443)) {
+        Serial.println("❌ [STREAM] Khong the ket noi Backend!");
+        return;
+    }
+
+    Serial.println("✅ [STREAM] Da mo ket noi! Bat dau PUSH video lient tuc...");
+
+
+
+    // ÉP GIẢM CHẤT LƯỢNG ĐỂ STREAM SIÊU MƯỢT (Chống lag)
+    // FRAMESIZE_QQVGA (160x120) hoặc FRAMESIZE_QCIF (176x144) là hoàn hảo cho 4G
+    cam->setFramesize(FRAMESIZE_QQVGA);
+
+    // Nén JPEG mạnh hơn (Số càng to nén càng mạnh, 25 là rất mượt mà vẫn nhìn được lá cây)
+    cam->setQuality(25);
+
+    String boundary = "----ONIONStreamBoundary";
+    String streamEndpoint = "/api/v1/devices/" + deviceId + "/stream/frame";
+
+    // VÒNG LẶP STREAM: Sẽ bị phá vỡ khi nhận được cờ streamStopRequested qua ESP-NOW
+    while (!streamStopRequested) {
+        if (captureRequested) {
+            Serial.println("⚠️ [STREAM] Ngat stream khan cap de phuc vu lenh Chup anh Auto!");
+            break; // Thoát khỏi vòng lặp stream ngay lập tức
+        }
+        camera_fb_t* fb = cam->capture();
+        if (!fb) continue;
+
+        String head = "--" + boundary + "\r\n";
+        head += "Content-Disposition: form-data; name=\"frame\"; filename=\"frame.jpg\"\r\n";
+        head += "Content-Type: image/jpeg\r\n\r\n";
+        String tail = "\r\n--" + boundary + "--\r\n";
+
+        uint32_t totalLen = head.length() + fb->len + tail.length();
+
+        // Sử dụng Connection: keep-alive để gửi liên tục trên 1 kênh TCP duy nhất
+        client.print("POST " + streamEndpoint + " HTTP/1.1\r\n");
+        client.print("Host: " + host + "\r\n");
+        client.print("Connection: keep-alive\r\n");
+        client.print("Content-Length: " + String(totalLen) + "\r\n");
+        client.print("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n\r\n");
+
+        client.print(head);
+
+        const size_t chunkSize = 2048;
+        for (size_t pos = 0; pos < fb->len; pos += chunkSize) {
+            size_t len = (pos + chunkSize > fb->len) ? (fb->len - pos) : chunkSize;
+            client.write(fb->buf + pos, len);
+        }
+
+        client.print(tail);
+        cam->freeFrame(fb);
+
+        // Đọc xóa bộ đệm rác từ Backend trả về để tránh tràn socket
+        unsigned long t = millis();
+        while(client.connected() && !client.available() && millis() - t < 1000) { delay(1); }
+        while(client.available()) { client.read(); }
+
+        // Điều tiết khung hình (Khoảng 10-15 fps) chống quá nhiệt mạch
+        delay(80);
+    }
+
+    // ĐÓNG KẾT NỐI, KHÔI PHỤC CAMERA
+    client.stop();
+    cam->setFramesize(FRAMESIZE_VGA);
+    cam->setQuality(12);
+    Serial.println("🛑 [STREAM] Da nhan lenh STOP tu Server. Dong ket noi, ha nhiet camera.");
+}
+
+================================================================================
+FILE: src\esp32cam\network\http\HttpManager.h
+================================================================================
+
+#ifndef HTTP_MANAGER_H
+#define HTTP_MANAGER_H
+
+#include <Arduino.h>
+#include <Preferences.h>
+#include <WiFiClientSecure.h>
+#include "DeviceConfig.h"
+#include "esp32cam/camera/camera.h"
+
+class HttpManager {
+private:
+    String deviceId = BOARD_ID;
+    CameraController* cam;
+    Preferences prefs; // Biến nhớ
+    String host;       // Lưu tên miền Cloudflare
+
+    const int httpsPort = 443;
+    const String endpoint = "/api/v1/diagnosis/upload";
+
+public:
+    HttpManager(CameraController* cameraController);
+    void begin();
+    void setHost(const String& newHost); // Hàm nhận tên miền mới
+    void uploadImage(const String& logId);
+    void pushStream();
+
+};
+
+#endif
+
+================================================================================
+FILE: src\esp32cam\network\NetworkManager\NetworkManager.cpp
+================================================================================
+
+#include "NetworkManager.h"
+
+static Preferences camPrefs;
+static struct_wifi_config incomingWifiData;
+static bool isConfigReceived = false;
+static bool isResetCommandReceived = false;
+static bool isConnectedReported = false;
+static uint8_t masterMAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+// Cờ và biến để Master gửi qua
+volatile bool captureRequested = false;
+volatile bool updateServerRequested = false;
+char newHostBuffer[64] = "";
+char lastLogId[64] = "";
+
+// HÀM NGẮT DUY NHẤT
+static void OnDataRecv(const uint8_t * mac, const uint8_t *incomingData, int len) {
+    // 1. Nếu độ lớn bằng struct WiFi -> Xử lý mạng
+    if (len == sizeof(struct_wifi_config)) {
+        memcpy(&incomingWifiData, incomingData, sizeof(incomingWifiData));
+        if (strcmp(incomingWifiData.system_secret, SYSTEM_SECRET) == 0) {
+            if (incomingWifiData.command_type == CMD_SEND_CONFIG) {
+                isConfigReceived = true;
+            } else if (incomingWifiData.command_type == CMD_RESET_NETWORK) {
+                isResetCommandReceived = true;
+            }
+        }
+    }
+    // 2. Nếu độ lớn bằng struct Lệnh (16 + 32 bytes) -> Xử lý Command
+    else if (len == sizeof(struct_cmd_message)) {
+        struct_cmd_message cmdMsg;
+        memcpy(&cmdMsg, incomingData, sizeof(cmdMsg));
+
+        // Nhận lệnh chụp ảnh
+        if (strcmp(cmdMsg.command, "capture") == 0) {
+            strncpy(lastLogId, cmdMsg.id_log, sizeof(lastLogId));
+            captureRequested = true;
+        }
+        // Nhận lệnh cập nhật URL Cloudflare
+        else if (strcmp(cmdMsg.command, "update_server") == 0) {
+            strncpy(newHostBuffer, cmdMsg.id_log, sizeof(newHostBuffer));
+            updateServerRequested = true;
+        }
+        // THÊM MỚI: Bật luồng Stream
+        else if (strcmp(cmdMsg.command, "stream_start") == 0) {
+            extern volatile bool streamStartRequested; // Dùng biến extern liên kết với main.cpp
+            streamStartRequested = true;
+        }
+        // THÊM MỚI: Tắt luồng Stream
+        else if (strcmp(cmdMsg.command, "stream_stop") == 0) {
+            extern volatile bool streamStopRequested;
+            streamStopRequested = true;
+        }
+    }
+}
+
+String NetworkManager::getCaptureLogId() {
+    return String(lastLogId);
+}
+
+String NetworkManager::getNewHost() {
+    return String(newHostBuffer);
+}
+
+bool NetworkManager::isUpdateServerRequested() {
+    if (updateServerRequested) {
+        updateServerRequested = false;
+        return true;
+    }
+    return false;
+}
+
+bool NetworkManager::isCaptureRequested() {
+    if (captureRequested) {
+        captureRequested = false;
+        return true;
+    }
+    return false;
+}
+
+NetworkManager::NetworkManager() {}
+
+void NetworkManager::enterListenMode() {
+    WiFi.disconnect();
+    delay(100);
+    WiFi.mode(WIFI_STA);
+
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+
+    Serial.println("\n[Slave] ⚠️ Toi chua co Config hoac vua bi xoa mat Config!");
+    Serial.println("[Slave] ⏳ Dang mo cua so cho nhan goi mang o Kenh 1 nha Master oi...\n");
+}
+
+void NetworkManager::begin() {
+    camPrefs.begin("network", false);
+    String savedSsid = camPrefs.getString("ssid", "");
+    String savedPass = camPrefs.getString("pass", "");
+
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    delay(100);
+
+    if (esp_now_init() == ESP_OK) {
+        esp_now_register_recv_cb(OnDataRecv);
+    }
+
+    if (savedSsid != "") {
+        Serial.printf("\n[Slave] ♻️ Da co san WiFi: [%s]. Dang co gang ket noi lai...\n", savedSsid.c_str());
+        WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+    } else {
+        enterListenMode();
+    }
+}
+
+void NetworkManager::reportIPToMaster() {
+    esp_now_peer_info_t peerInfo = {};
+    memcpy(peerInfo.peer_addr, masterMAC, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+
+    if (!esp_now_is_peer_exist(masterMAC)) {
+        esp_now_add_peer(&peerInfo);
+    }
+
+    struct_wifi_config reportData;
+    strncpy(reportData.system_secret, SYSTEM_SECRET, sizeof(reportData.system_secret));
+    reportData.command_type = CMD_REPORT_IP;
+    strncpy(reportData.slave_ip, WiFi.localIP().toString().c_str(), sizeof(reportData.slave_ip));
+
+    esp_now_send(masterMAC, (uint8_t *) &reportData, sizeof(reportData));
+}
+
+void NetworkManager::handle() {
+    if (isResetCommandReceived) {
+        Serial.println("\n[Slave] 💥 AAAAA! Nhan duoc lenh RESET Tieu huy he thong tu Master!");
+        Serial.println("[Slave] 🧹 Tien hanh xoa sach toan bo thong tin WiFi!");
+        isResetCommandReceived = false;
+        isConnectedReported = false;
+        camPrefs.clear();
+        enterListenMode();
+    }
+
+    if (isConfigReceived) {
+        Serial.println("\n[Slave] 📥 YESSSS! Nhan duoc Config mang moi tu Master roi!");
+        Serial.printf("[Slave] 🔄 Dang tien hanh ket noi vao Router...\n");
+        isConfigReceived = false;
+        isConnectedReported = false;
+
+        camPrefs.putString("ssid", incomingWifiData.ssid);
+        camPrefs.putString("pass", incomingWifiData.password);
+
+        WiFi.begin(incomingWifiData.ssid, incomingWifiData.password);
+    }
+
+    static unsigned long lastWifiCheck = 0;
+    if (millis() - lastWifiCheck > 3000) {
+        lastWifiCheck = millis();
+
+        if (WiFi.status() == WL_CONNECTED) {
+            if (!isConnectedReported) {
+                Serial.printf("\n[Slave] 🎉 KET NOI THANH CONG! Toi da vao mang tai IP: %s\n", WiFi.localIP().toString().c_str());
+                isConnectedReported = true;
+            }
+            reportIPToMaster();
+        }
+        else if (WiFi.status() == WL_CONNECT_FAILED) {
+            Serial.println("\n[Slave] ❌ Toi da nhap sai Pass Router hoac mat mang roi!");
+            Serial.println("[Slave] 🔄 Tu dong reset de quay ve cho Config moi...");
+            camPrefs.clear();
+            enterListenMode();
+        }
+    }
+}
+
+String NetworkManager::getIP() { return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "0.0.0.0"; }
+
+================================================================================
+FILE: src\esp32cam\network\NetworkManager\NetworkManager.h
+================================================================================
+
+#ifndef NETWORK_MANAGER_CAM_H
+#define NETWORK_MANAGER_CAM_H
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <Preferences.h>
+#include "WifiConfigPayload.h"
+
+class NetworkManager {
+public:
+    NetworkManager();
+    void begin();
+    void handle();
+    String getIP();
+
+    String getCaptureLogId();
+    String getNewHost(); // Hàm lấy domain mới
+
+    bool isCaptureRequested();
+    bool isUpdateServerRequested(); // Cờ kiểm tra nhận domain mới
+
+private:
+    void enterListenMode();
+    void reportIPToMaster();
+};
+
+#endif
+
+================================================================================
+FILE: src\esp32dev\irrigation\irrigation.cpp
+================================================================================
+
+#include "irrigation.h"
+
+IrrigationManager::IrrigationManager(RelayController* relayCtrl, SoilSensor* soilSensor) {
+    pump = relayCtrl;
+    soil = soilSensor;
+    currentState = IDLE;
+    activeLogId = "";
+    currentSource = "auto";
+}
+
+void IrrigationManager::begin() {
+    currentState = IDLE;
+}
+
+void IrrigationManager::startWatering(const String& logId, int ml, const String& source) {
+    if (currentState != IDLE) {
+        Serial.println("[Irrigation] Dang ban, bo qua lenh tuoi.");
+        return;
+    }
+
+    if (ml <= 0) return;
+
+    activeLogId = logId;
+    currentSource = source; // Lưu vết nguồn kích hoạt
+    currentState = WATERING;
+    pump->waterMl(ml);
+
+    Serial.printf("[Irrigation] Da bat may bom (%dml). LogID: %s\n", ml, logId.c_str());
+}
+
+void IrrigationManager::handle() {
+    // 1. GIAI ĐOẠN ĐANG BƠM NƯỚC
+    if (currentState == WATERING) {
+        // Kiểm tra xem bơm đã ngắt chưa
+        if (!pump->isOn()) {
+            // Lấy độ ẩm tức thời ngay khi vừa tắt máy bơm
+            maxMoisture = soil->readPercent();
+
+            // Bắn tín hiệu ra ngoài (Sẽ gọi lên MQTT với cờ pump_finished)
+            if (onPumpFinished) {
+                onPumpFinished(activeLogId, maxMoisture, "pump_finished", currentSource);
+            }
+
+            // SỬA LỖI: CÁCH LY LUỒNG THỦ CÔNG KHỎI VIỆC DÒ ĐỈNH
+            if (currentSource == "manual") {
+                Serial.println("[Irrigation] Bom thu cong da xong! Khong can do dinh, ve IDLE luon.");
+                currentState = IDLE;
+                activeLogId = "";
+                currentSource = "auto";
+            }
+            else {
+                // CÁC LUỒNG TỰ ĐỘNG THÌ VẪN DÒ ĐỈNH BÌNH THƯỜNG
+                monitoringStartTime = millis();
+                lastSampleTime = monitoringStartTime;
+                peakReachedTime = monitoringStartTime;
+                dropCount = 0;
+
+                currentState = MONITORING_PEAK;
+                Serial.println("[Irrigation] Bom tu dong da tat! Chuyen sang che do Dò đỉnh (Cho nuoc ngam).");
+            }
+        }
+    }
+
+    // 2. GIAI ĐOẠN DÒ ĐỈNH (Trích xuất dữ liệu)
+    else if (currentState == MONITORING_PEAK) {
+        // Lấy mẫu mỗi 10 giây
+        if (millis() - lastSampleTime > 10000) {
+            lastSampleTime = millis();
+            float currentMoisture = soil->readPercent();
+            Serial.printf(
+                "[Peak] %.1f%%  Max:%.1f%%  Time:%lus  Drop:%d\n",
+                currentMoisture,
+                maxMoisture,
+                (millis() - monitoringStartTime) / 1000,
+                dropCount
+            );
+            if (currentMoisture > maxMoisture) {
+
+                maxMoisture = currentMoisture;
+
+                peakReachedTime = millis();
+                dropCount = 0;
+            } else if (currentMoisture < maxMoisture - 0.5) {
+                dropCount++; // Nước bắt đầu tụt
+            }
+
+            // Chốt đỉnh nếu: Giảm 3 lần liên tiếp HOẶC quá 15 phút (900.000 ms)
+            if (dropCount >= 3 || (millis() - monitoringStartTime > 600000)) {
+                Serial.printf("[Irrigation] HOAN TAT DO DINH! Dinh chot la: %.1f%%\n", maxMoisture);
+
+                // Bắn tín hiệu ra ngoài, trả kèm theo currentSource
+                if (onPeakDetected) {
+                    uint32_t peakTimeSec =
+                    (peakReachedTime - monitoringStartTime) / 1000;
+
+                    onPeakDetected(
+                        activeLogId,
+                        maxMoisture,
+                        peakTimeSec,
+                        "post_irrigation",
+                        currentSource
+                    );
+                }
+                // Đưa máy về trạng thái rảnh rỗi chờ chu kỳ tiếp theo
+                currentState = IDLE;
+
+                activeLogId = "";
+                currentSource = "auto";
+
+                maxMoisture = 0;
+                dropCount = 0;
+
+                monitoringStartTime = 0;
+                lastSampleTime = 0;
+                peakReachedTime = 0;
+            }
+        }
+    }
+}
+
+bool IrrigationManager::isIdle() const {
+    return currentState == IDLE;
+}
+
+// ========================================================
+// BỔ SUNG HÀM GÁN CALLBACK BỊ THIẾU ĐỂ FIX LỖI BIÊN DỊCH
+// ========================================================
+
+void IrrigationManager::setPumpFinishedCallback(PumpFinishedCallback cb)
+{
+    onPumpFinished = cb;
+}
+
+void IrrigationManager::setPeakDetectedCallback(PeakDetectedCallback cb)
+{
+    onPeakDetected = cb;
+}
+
+================================================================================
+FILE: src\esp32dev\irrigation\irrigation.h
+================================================================================
+
+#ifndef IRRIGATION_MANAGER_H
+#define IRRIGATION_MANAGER_H
+
+#include <Arduino.h>
+#include "esp32dev/relay/relay.h"
+#include "esp32dev/soil_moisture/soil_moisture.h"
+
+// Định nghĩa các trạng thái của hệ thống
+enum SystemState { IDLE, WATERING, MONITORING_PEAK };
+typedef void (*PumpFinishedCallback)(
+    const String& logId,
+    float moisture,
+    const String& triggerTag,
+    const String& source
+);
+
+typedef void (*PeakDetectedCallback)(
+    const String& logId,
+    float moisture,
+    uint32_t peakTimeSec,
+    const String& triggerTag,
+    const String& source
+);
+
+class IrrigationManager {
+private:
+    RelayController* pump;
+    SoilSensor* soil;
+
+    SystemState currentState;
+    String activeLogId;
+    String currentSource; // Biến lưu vết (auto/manual)
+
+    // Biến phục vụ dò đỉnh
+    float maxMoisture;
+    int dropCount;
+    unsigned long lastSampleTime;
+    unsigned long monitoringStartTime;
+    unsigned long peakReachedTime;
+    // Callback báo cáo về main
+    PumpFinishedCallback onPumpFinished = nullptr;
+    PeakDetectedCallback onPeakDetected = nullptr;
+
+
+public:
+    IrrigationManager(RelayController* relayCtrl, SoilSensor* soilSensor);
+
+    void begin();
+
+    // Kích hoạt khi nhận lệnh từ MQTT (Truyền thêm source)
+    void startWatering(const String& logId, int ml, const String& source);
+
+    // Đặt trong hàm loop()
+    void handle();
+
+    // Để kiểm tra xem máy có rảnh không
+    bool isIdle() const;
+
+    // Đăng ký Callback
+    void setPumpFinishedCallback(PumpFinishedCallback cb);
+    void setPeakDetectedCallback(PeakDetectedCallback cb);
+};
+
+#endif
+
+================================================================================
+FILE: src\esp32dev\main.cpp
+================================================================================
+
+#include <Arduino.h>
+#include <Preferences.h>
+#include <ctime>
+
+#include "DeviceConfig.h"
+#include "network/NetworkManager/NetworkManager.h"
+#include "network/MqttManager/MqttManager.h"
+#include "relay/relay.h"
+#include "servo/servo.h"
+#include "soil_moisture/soil_moisture.h"
+#include "irrigation/irrigation.h"
+
+// Khởi tạo các đối tượng Module
+NetworkManager network;
+ServoController servo_controller;
+RelayController pump(false);
+SoilSensor soil;
+MqttManager mqttManager;
+IrrigationManager irrigation(&pump, &soil); // Truyền phần cứng vào Bộ quản lý tưới
+Preferences sysPrefs;
+
+// Các biến phục vụ chu kỳ
+unsigned long cycleTimeMs = 3600000; // Mặc định 1 giờ
+unsigned long lastCycleTime = 0;
+bool timeReady = false;
+bool hasServerUrl = false; // <--- THÊM BIẾN NÀY
+
+// Hàm tạo ID Log dựa trên thời gian thực
+String create_id() {
+    struct tm tm1;
+    if (!getLocalTime(&tm1)) return String(BOARD_ID) + "_00000000_000000";
+    char buf[64];
+    sprintf(buf, "%s_%04d%02d%02d_%02d%02d%02d", BOARD_ID,
+            tm1.tm_year + 1900, tm1.tm_mon + 1, tm1.tm_mday,
+            tm1.tm_hour, tm1.tm_min, tm1.tm_sec);
+    return String(buf);
+}
+
+void setup() {
+    Serial.begin(115200);
+
+    pinMode(27, OUTPUT);
+    digitalWrite(27, LOW);
+
+    // 1. Khởi tạo phần cứng (Các module sẽ kế thừa trạng thái an toàn ở trên)
+    pump.begin();
+    servo_controller.begin();
+    soil.begin();
+    irrigation.begin();
+
+
+    // 2. Khởi tạo mạng & đồng bộ thời gian
+    network.setResetButton(0);
+    network.begin();
+    WiFi.setSleep(false);
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+
+    // 3. Khởi tạo MQTT
+    mqttManager.begin("broker.hivemq.com", 1883, "onion_user", "onion_pass", BOARD_ID, &network);
+
+    // 4. Load cấu hình chu kỳ từ bộ nhớ Flash
+    sysPrefs.begin("system", false);
+    int savedCycleMin = sysPrefs.getInt("cycle_min", 60);
+
+    // Hỗ trợ chế độ test (1 phút) hoặc chạy thật (>= 30 phút)
+    if (savedCycleMin == 1) {
+        cycleTimeMs = 60000UL;
+    } else {
+        cycleTimeMs = max(30, savedCycleMin) * 60000UL;
+    }
+    Serial.printf("[SYSTEM] Chu ky hien tai: %d phut\n", savedCycleMin);
+
+    // ========================================================
+    // LIÊN KẾT CÁC MODULE LẠI VỚI NHAU QUA CALLBACK
+    // ========================================================
+
+    // A. Khi MQTT nhận được lệnh từ điện thoại/máy chủ
+    // Đã bổ sung biến tham số "source" vào Lambda function
+    mqttManager.setCommandCallback([](const String& action, const String& logId, int val1, int val2, const String& source) {
+        if (action == "update_server") {
+            // Biến logId lúc này đang tạm thời chứa chuỗi Domain do Backend nhét vào
+            Serial.printf("[SYSTEM] Nhan URL Server moi: %s. Chuyen cho ESP32-CAM...\n", logId.c_str());
+            network.sendCommandToSlave("update_server", logId.c_str());
+            hasServerUrl = true;
+        }
+        else if (action == "relay_on") {
+            // FIX: Truyền đủ 3 tham số (logId, ml nước, và source)
+            irrigation.startWatering(logId, val1, source);
+        }
+        else if (action == "relay_off") {
+            pump.turnOff();
+        }
+        else if (action == "capture") {
+            // Chụp ngay lập tức và đo độ ẩm
+            float moisture = soil.readPercent();
+            // FIX: Truyền biến source (thường là "manual") thay vì fix cứng chữ "auto"
+            mqttManager.publishTelemetry(logId.c_str(), source.c_str(), moisture);
+            network.sendCommandToSlave("capture", logId.c_str());
+        }
+        else if (action == "set_cycle") {
+            // Cập nhật chu kỳ lấy mẫu
+            int minutes = val1;
+            if (minutes >= 30 || minutes == 1) {
+                cycleTimeMs = minutes * 60000UL;
+                sysPrefs.putInt("cycle_min", minutes);
+                Serial.printf("[SYSTEM] Da cap nhat chu ky moi: %d phut\n", minutes);
+            }
+        }
+        else if (action == "servo_move") {
+            // Điều khiển camera quay lên/xuống/trái/phải
+            if (val1 >= 0) servo_controller.setPanAngle(val1);
+            if (val2 >= 0) servo_controller.setTiltAngle(val2);
+        }else if (action == "stream_start" || action == "stream_stop") {
+            // Nhận lệnh từ Server và đá thẳng sang ESP32-CAM qua ESP-NOW
+            network.sendCommandToSlave(action.c_str(), "none");
+        }
+    });
+
+    // B. Khi Máy Bơm vừa ngắt -> Gửi tín hiệu chờ ngấm nước lên Server
+    // FIX: Bổ sung "const String& source" vào tham số của Callback
+    irrigation.setPumpFinishedCallback([](const String& logId, float moisture, const String& triggerTag, const String& source) {
+        mqttManager.publishTelemetry(
+            logId.c_str(),
+            source.c_str(),
+            moisture,
+            0,
+            triggerTag.c_str()
+        );
+    });
+
+    // C. Khi Cảm biến vừa dò được đỉnh hấp thụ -> Gửi tín hiệu chốt Log lên Server
+    // FIX: Bổ sung "const String& source" vào tham số của Callback
+    irrigation.setPeakDetectedCallback(
+[](const String& logId,
+   float moisture,
+   uint32_t peakTimeSec,
+   const String& triggerTag,
+   const String& source)
+{
+    mqttManager.publishTelemetry(
+        logId.c_str(),
+        source.c_str(),
+        moisture,
+        peakTimeSec,
+        triggerTag.c_str()
+    );
+});
+
+}
+
+void loop() {
+    // Đồng bộ thời gian NTP ngầm
+    if (!timeReady && WiFi.status() == WL_CONNECTED) {
+        struct tm timeinfo;
+        if (getLocalTime(&timeinfo)) {
+            timeReady = true;
+            Serial.println("[TIME] NTP synchronized.");
+        }
+    }
+
+    // Cho phép các module hoạt động (Non-blocking)
+    network.handle();
+    mqttManager.handle();
+    pump.handle();
+    irrigation.handle();
+    servo_controller.handle();
+
+    // Gửi IP và trạng thái lên mạng khi kết nối lần đầu
+    if (network.needToPublishStatus && WiFi.status() == WL_CONNECTED) {
+        mqttManager.publishStatus();
+        network.needToPublishStatus = false;
+    }
+
+    // ==========================================
+    // LUỒNG TỰ ĐỘNG THU THẬP & GỬI ẢNH
+    // ==========================================
+    // Chỉ kích hoạt khi hệ thống đang "Rảnh" (Không bận tưới/dò đỉnh) và tới giờ
+    if (irrigation.isIdle() && (millis() - lastCycleTime > cycleTimeMs || lastCycleTime == 0)) {
+        if (WiFi.status() == WL_CONNECTED && mqttManager.isConnected() && timeReady && hasServerUrl) {
+            lastCycleTime = millis();
+            String logId = create_id();
+
+            // 1. Đo độ ẩm đất
+            float moisture = soil.readPercent();
+
+            // 2. Bắn độ ẩm lên Server (Chu kỳ tự động luôn mang cờ "auto")
+            mqttManager.publishTelemetry(logId.c_str(), "auto", moisture);
+
+            // 3. Ra lệnh ESP32-CAM chụp ảnh qua ESP-NOW
+            network.sendCommandToSlave("capture", logId.c_str());
+
+            Serial.printf("[MAIN] Da bat dau chu ky moi: %s\n", logId.c_str());
+        }
+    }
+}
+
+================================================================================
+FILE: src\esp32dev\network\MqttManager\MqttManager.cpp
+================================================================================
+
+#include "MqttManager.h"
+#include "DeviceConfig.h"
+
+MqttManager::MqttManager() : mqttClient(espClient), networkMgr(nullptr), lastReconnectAttempt(0) {}
+
+void MqttManager::begin(const char* mqtt_broker, int mqtt_port, const char* mqtt_user, const char* mqtt_pass, const char* id_device, NetworkManager* net) {
+    broker = mqtt_broker;
+    port = mqtt_port;
+    user = mqtt_user;
+    pass = mqtt_pass;
+    deviceId = String(id_device);
+    networkMgr = net;
+
+    topicStatus = "iot/device/" + deviceId + "/status";
+    topicTelemetry = "iot/device/" + deviceId + "/telemetry";
+    topicCommand = "iot/device/" + deviceId + "/command";
+    topicResponse = "iot/device/" + deviceId + "/response";
+    topicLab = "iot/device/lab";
+
+    mqttClient.setServer(broker, port);
+    mqttClient.setCallback([this](char* topic, byte* payload, unsigned int length) {
+        this->onMessage(topic, payload, length);
+    });
+}
+
+void MqttManager::setCommandCallback(MqttCommandCallback cb) {
+    onCommandReceived = cb;
+}
+
+bool MqttManager::reconnect() {
+    Serial.print("[MQTT] Dang ket noi broker...");
+    mqttClient.setKeepAlive(10); // Ping mỗi 10 giây thay vì 60 giây
+    // Tạo nội dung di chúc (LWT). Khi ESP32 sập nguồn, Broker sẽ tung tin nhắn này ra.
+    String lwt_message = "{\"id_device\":\"" + deviceId + "\", \"status\":\"offline\"}";
+
+    // Gọi hàm connect với đầy đủ tham số LWT (topic, QoS = 1, Retain = true, message)
+    if (mqttClient.connect(deviceId.c_str(), user, pass, topicStatus.c_str(), 1, true, lwt_message.c_str())) {
+        Serial.println(" Thanh cong!");
+        mqttClient.subscribe(topicCommand.c_str());
+        mqttClient.subscribe(topicLab.c_str());
+
+        // Gọi hàm publishStatus() để đè lên Di chúc bằng trạng thái "online"
+        publishStatus();
+
+        return true;
+    }
+    Serial.print(" That bai, rc="); Serial.println(mqttClient.state());
+    return false;
+}
+
+void MqttManager::handle() {
+
+    if (WiFi.status() != WL_CONNECTED) {
+        if (mqttClient.connected()) {
+            mqttClient.publish(topicStatus.c_str(), "{\"status\": \"offline\"}", true);
+        }
+        return;
+    }
+    if (!mqttClient.connected()) {
+        if (millis() - lastReconnectAttempt > 5000) {
+            lastReconnectAttempt = millis();
+            if (reconnect()) lastReconnectAttempt = 0;
+        }
+    } else {
+        mqttClient.loop();
+    }
+}
+
+void MqttManager::publishStatus() {
+    if (!mqttClient.connected() || networkMgr == nullptr) return;
+
+    JsonDocument doc;
+    doc["id_device"] = deviceId;
+    doc["ip_main"] = networkMgr->getMasterIP();
+    doc["ip_cam"] = networkMgr->getSlaveIP();
+    doc["url"] = "?";
+
+    doc["status"] = "online";
+
+    char jsonBuffer[128]; // Tăng nhẹ kích thước buffer nếu cần, nhưng 128 bytes với nội dung này là đủ
+    serializeJson(doc, jsonBuffer);
+
+    mqttClient.publish(topicStatus.c_str(), jsonBuffer, true);
+
+    Serial.printf("[MQTT] Đã gửi trạng thái Online & IP: %s\n", jsonBuffer);
+}
+
+
+void MqttManager::publishTelemetry(const char* id_log, const char* source, float soilMoisture,  uint32_t peakTimeSec, const char* trigger_learning) {
+    if (!mqttClient.connected()) return;
+    JsonDocument doc;
+    doc["id_log"] = id_log;
+    doc["id_device"] = deviceId;
+    doc["soil_moisture"] = soilMoisture;
+    if (peakTimeSec > 0)
+        doc["peak_time_sec"] = peakTimeSec;    doc["trigger_source"] = source;
+    if (strlen(trigger_learning) > 0) doc["trigger_learning"] = trigger_learning;
+
+    char jsonBuffer[256];
+    serializeJson(doc, jsonBuffer);
+    mqttClient.publish(topicTelemetry.c_str(), jsonBuffer);
+    Serial.printf("[MQTT] Da gui Telemetry: %s\n", jsonBuffer);
+}
+
+void MqttManager::publishResponse(const String& response) {
+    if (!mqttClient.connected()) return;
+    JsonDocument doc;
+    doc["id_device"] = deviceId;
+    doc["ack_response"] = response;
+    char jsonBuffer[128];
+    serializeJson(doc, jsonBuffer);
+    mqttClient.publish(topicResponse.c_str(), jsonBuffer);
+}
+
+void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
+    char message[length + 1];
+    memcpy(message, payload, length);
+    message[length] = '\0';
+    Serial.printf("[MQTT] Nhan lenh: %s\n", message);
+
+    JsonDocument doc;
+    if (deserializeJson(doc, message)) return;
+    String action = doc["action"] | "";
+    if (action == "") return;
+
+    // 1. Nếu là lệnh Reset Factory -> Xử lý trực tiếp ở mạng
+    if (action == "reset_factory") {
+        Serial.println("!!! RECEIVED RESET FACTORY COMMAND !!!");
+        publishResponse("done");
+        delay(500); // Đợi MQTT gửi xong tin nhắn báo cáo
+
+        if (networkMgr) {
+            networkMgr->resetNetwork();
+        } else {
+            WiFi.disconnect(true, true);
+            delay(1000);
+            ESP.restart();
+        }
+        return;
+    }
+
+    // 2. Các lệnh phần cứng khác -> Tách biến và đẩy ra main.cpp xử lý
+    String id_log = doc["id_log"] | "manual_no_id";
+    String source = doc["trigger_source"] | "auto"; // Lấy nguồn khởi tạo từ lệnh MQTT
+
+    int val1 = 0;
+    int val2 = 0;
+
+    if (action == "servo_move") {
+        val1 = doc["pan"] | -1;
+        val2 = doc["tilt"] | -1;
+    } else {
+        val1 = doc["value"] | 0;
+    }
+
+    if (action == "pump_water" & !doc["value"])
+        val1 = doc["value"];
+
+    if ( action == "update_server")
+    {
+        String newServer = doc["host"] | "";
+        if (newServer != "") {
+            id_log = newServer;
+            Serial.println("[MQTT] Nhan lenh update_server, domain moi: " + id_log);
+        }
+    }
+    // Gọi Callback báo cho main
+    if (onCommandReceived) {
+        onCommandReceived(action, id_log, val1, val2,source);
+    }
+}
+
+// Trả về trạng thái kết nối thực tế của thư viện PubSubClient
+bool MqttManager::isConnected() {
+    return mqttClient.connected();
+}
+
+================================================================================
+FILE: src\esp32dev\network\MqttManager\MqttManager.h
+================================================================================
+
+#ifndef MQTT_MANAGER_H
+#define MQTT_MANAGER_H
+
+#include <Arduino.h>
+#include <WiFiClient.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+
+#include "esp32dev/network/NetworkManager/NetworkManager.h"
+
+// Callback duy nhất để đẩy lệnh từ MQTT ra ngoài main.cpp
+// val1: dùng cho value (ml nước, số phút chu kỳ) hoặc góc Pan của Servo
+// val2: dùng cho góc Tilt của Servo
+typedef void (*MqttCommandCallback)(const String& action, const String& logId, int val1, int val2, const String& source);
+
+class MqttManager {
+private:
+    WiFiClient espClient;
+    PubSubClient mqttClient;
+
+    NetworkManager* networkMgr;
+
+    // Con trỏ hàm Callback
+    MqttCommandCallback onCommandReceived = nullptr;
+
+    const char* broker;
+    int port;
+    const char* user;
+    const char* pass;
+    String deviceId;
+
+    String topicStatus;
+    String topicTelemetry;
+    String topicCommand;
+    String topicResponse;
+    String topicLab;
+
+    unsigned long lastReconnectAttempt;
+
+    void onMessage(char* topic, byte* payload, unsigned int length);
+    bool reconnect();
+
+public:
+    MqttManager();
+
+    // Hàm begin đã được rút gọn, không cần truyền Relay hay Servo vào nữa
+    void begin(const char* mqtt_broker, int mqtt_port,
+               const char* mqtt_user, const char* mqtt_pass,
+               const char* id_device, NetworkManager* net);
+
+    // Đăng ký Callback
+    void setCommandCallback(MqttCommandCallback cb);
+
+    void handle();
+    void publishStatus();
+    bool isConnected();
+
+    // Gửi Telemetry
+    void publishTelemetry(
+        const char* id_log,
+        const char* source,
+        float soilMoisture,
+        uint32_t peakTimeSec = 0,
+        const char* trigger_learning = ""
+    );
+    void publishResponse(const String &response);
+};
+
+#endif
+
+================================================================================
+FILE: src\esp32dev\network\NetworkManager\NetworkManager.cpp
+================================================================================
+
+#include "NetworkManager.h"
+
+String currentSlaveIP = "0.0.0.0";
+
+const char INDEX_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <!-- BẮT BUỘC PHẢI CÓ DÒNG NÀY ĐỂ KHÔNG BỊ LỖI FONT -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Setup ONION</title>
+    <style>
+        body{font-family:sans-serif;background:#f4f7f6;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;}
+        .card{background:#fff;padding:30px;border-radius:10px;box-shadow:0 4px 8px rgba(0,0,0,0.1);width:90%;max-width:400px;text-align:center;}
+        input,button{width:100%;padding:12px;margin:10px 0;border-radius:5px;box-sizing:border-box;}
+        input{border:1px solid #ccc;}
+        button{background:#27ae60;color:#fff;border:none;cursor:pointer;}
+        button:hover{background:#2ecc71;}
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>Thiết Lập Mạng</h2>
+        <form action="/save" method="POST">
+            <input type="text" name="ssid" placeholder="Tên WiFi" required>
+            <input type="password" name="pass" placeholder="Mật khẩu">
+            <button type="submit">Kết Nối</button>
+        </form>
+    </div>
+</body>
+</html>
+)rawliteral";
+
+void OnDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
+    if (status == ESP_NOW_SEND_SUCCESS) {
+        Serial.println("[ESP-NOW] -> Camera: Giao tiep THANH CONG.");
+    } else {
+        // Cảnh báo đỏ ra Serial Monitor để thợ bảo trì biết Camera đang chết
+        Serial.println("[ESP-NOW] ⚠️ -> Camera: THAT BAI! (Camera dang bi mat dien hoac chet WiFi).");
+        // Ghi chú: Không cần gửi MQTT báo lỗi lên Backend, vì Backend Watchdog (chúng ta làm ở Bước 1)
+        // sẽ tự động nhận diện "Không có ảnh" -> Tự hủy chu kỳ sau 3 phút để cứu hệ thống.
+    }
+}
+uint8_t currentSlaveMAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+bool isSlaveMacKnown = false;
+
+void OnDataRecvMaster(const uint8_t * mac, const uint8_t *incomingData, int len) {
+    if (len == sizeof(struct_wifi_config)) {
+        struct_wifi_config incoming;
+        memcpy(&incoming, incomingData, sizeof(incoming));
+        if (incoming.command_type == CMD_REPORT_IP && strcmp(incoming.system_secret, SYSTEM_SECRET) == 0) {
+            currentSlaveIP = String(incoming.slave_ip);
+
+            // LƯU LẠI ĐỊA CHỈ MAC CỦA SLAVE ĐỂ GỬI LỆNH TRỰC TIẾP
+            memcpy(currentSlaveMAC, mac, 6);
+            isSlaveMacKnown = true;
+
+            esp_now_peer_info_t peerInfo = {};
+            memcpy(peerInfo.peer_addr, currentSlaveMAC, 6);
+            peerInfo.channel = 0;
+            peerInfo.encrypt = false;
+            if (!esp_now_is_peer_exist(currentSlaveMAC)) {
+                esp_now_add_peer(&peerInfo);
+            }
+        }
+    }
+}
+
+NetworkManager::NetworkManager() : server(80), isApMode(false), newCredentialsReceived(false),
+                                   useResetButton(false), lastStatusLogTime(0) {}
+
+void NetworkManager::setResetButton(const uint8_t pin) {
+    resetPin = pin;
+    useResetButton = true;
+    pinMode(resetPin, INPUT_PULLUP);
+}
+
+void NetworkManager::begin() {
+    prefs.begin("network", false);
+    String savedSsid = prefs.getString("ssid", "");
+    String savedPass = prefs.getString("pass", "");
+
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    delay(100);
+
+    if (esp_now_init() == ESP_OK) {
+        esp_now_register_send_cb(OnDataSent);
+        esp_now_register_recv_cb(OnDataRecvMaster);
+    }
+
+    if (savedSsid != "") {
+        connectToWiFi(savedSsid.c_str(), savedPass.c_str());
+    } else {
+        startCaptivePortal();
+    }
+}
+
+void NetworkManager::broadcastConfig() {
+    esp_now_peer_info_t peerInfo = {};
+    memcpy(peerInfo.peer_addr, broadcastAddress, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+    peerInfo.ifidx = (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA) ? WIFI_IF_AP : WIFI_IF_STA;
+
+    if (!esp_now_is_peer_exist(broadcastAddress)) esp_now_add_peer(&peerInfo);
+
+    strncpy(wifiData.system_secret, SYSTEM_SECRET, sizeof(wifiData.system_secret));
+    strncpy(wifiData.master_id, BOARD_ID, sizeof(wifiData.master_id));
+    wifiData.command_type = CMD_SEND_CONFIG;
+
+    esp_now_send(broadcastAddress, (uint8_t *) &wifiData, sizeof(wifiData));
+}
+
+void NetworkManager::setupWebServer() {
+    // 1. Tạo một Lambda function dùng chung để trả thẳng mã HTML (Mã 200 OK)
+    auto serveCaptivePortal = [this]() {
+        // SỬA TẠI ĐÂY: Thêm charset=utf-8 vào loại nội dung (Content-Type)
+        server.send(200, "text/html; charset=utf-8", INDEX_HTML);
+    };
+
+    // 2. Bắt các đường dẫn mặc định
+    server.on("/", HTTP_GET, serveCaptivePortal);
+
+    // 3. Bắt các đường dẫn "thăm dò" mạng của các Hệ điều hành
+    server.on("/generate_204", HTTP_GET, serveCaptivePortal);        // Android
+    server.on("/hotspot-detect.html", HTTP_GET, serveCaptivePortal); // iOS/Apple
+    server.on("/fwlink", HTTP_GET, serveCaptivePortal);              // Microsoft/Windows
+    server.on("/ncsi.txt", HTTP_GET, serveCaptivePortal);            // Windows
+
+    // 4. Bắt form submit lưu pass
+    server.on("/save", HTTP_POST, [this]() {
+        String newSsid = server.arg("ssid");
+        String newPass = server.arg("pass");
+
+        // SỬA TẠI ĐÂY: Thêm charset=utf-8 và thẻ <meta charset="UTF-8"> vào HTML
+        server.send(200, "text/html; charset=utf-8",
+                    "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head>"
+                    "<body style='font-family:sans-serif;text-align:center;margin-top:50px;'>"
+                    "<h2>Đã nhận cấu hình!</h2><p>Thiết bị đang khởi động lại và kết nối...</p>"
+                    "</body></html>");
+
+        prefs.putString("ssid", newSsid);
+        prefs.putString("pass", newPass);
+
+        strncpy(wifiData.ssid, newSsid.c_str(), sizeof(wifiData.ssid));
+        strncpy(wifiData.password, newPass.c_str(), sizeof(wifiData.password));
+
+        newCredentialsReceived = true;
+        credentialReceivedTime = millis();
+        needToPublishStatus = true;
+    });
+
+    // 5. Bắt TOÀN BỘ các truy cập khác (Fallback)
+    server.onNotFound(serveCaptivePortal);
+
+    server.begin();
+}
+
+void NetworkManager::startCaptivePortal() {
+    WiFi.mode(WIFI_AP);
+
+    String apName = String("ONION_SETUP_") + BOARD_ID;
+
+    // CẤU HÌNH RÕ RÀNG IP CỦA AP (Tránh xung đột cấp phát IP)
+    IPAddress apIP(192, 168, 4, 1);
+    IPAddress netMsk(255, 255, 255, 0);
+    WiFi.softAPConfig(apIP, apIP, netMsk);
+
+    // Phát WiFi không mật khẩu
+    WiFi.softAP(apName.c_str(), nullptr, 1);
+
+    // Khởi động DNS Server, điều hướng MỌI domain (*) về IP của ESP32
+    dnsServer.start(53, "*", apIP);
+
+    setupWebServer();
+
+    isApMode = true;
+    newCredentialsReceived = false;
+    Serial.println("\n[Master] Dang mo AP Setup. Cho nguoi dung nhap WiFi...");
+    Serial.print("[Master] IP cua trang cai dat la: ");
+    Serial.println(WiFi.softAPIP());
+}
+
+void NetworkManager::connectToWiFi(const char* ssid, const char* pass) {
+    esp_wifi_set_ps(WIFI_PS_NONE); // Tắt tiết kiệm pin để sóng phát khỏe nhất
+
+    // Ép sang kênh 1
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+
+    Serial.println("\n[Master] Phat Config cho Slave (Kenh 1)...");
+    // Bắn đạn dồn dập 40 lần
+    for(int i = 0; i < 40; i++) {
+        broadcastConfig();
+        delay(15);
+    }
+
+    Serial.println("[Master] Bat dau ket noi vao Router...");
+    WiFi.begin(ssid, pass);
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM); // Bật lại tiết kiệm pin
+}
+
+void NetworkManager::resetNetwork() {
+    Serial.println("\n[Master] 💥 RESET HE THONG! Phat lenh xoa thong tin toi Slave...");
+
+    // 🛡️ LỚP BẢO VỆ 2: BẢO ĐẢM WIFI VÀ ESP-NOW ĐANG THỨC TRƯỚC KHI BẮN
+    WiFi.mode(WIFI_AP_STA);
+    esp_now_init(); // Ép khởi tạo lại ESP-NOW cho chắc chắn
+
+    esp_wifi_set_ps(WIFI_PS_NONE); // Buff max công suất sóng Radio
+
+    esp_now_peer_info_t peerInfo = {};
+    memcpy(peerInfo.peer_addr, broadcastAddress, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+    peerInfo.ifidx = WIFI_IF_STA; // Ép dùng Interface STA
+
+    if (!esp_now_is_peer_exist(broadcastAddress)) {
+        esp_now_add_peer(&peerInfo);
+    }
+
+    strncpy(wifiData.system_secret, SYSTEM_SECRET, sizeof(wifiData.system_secret));
+    wifiData.command_type = CMD_RESET_NETWORK;
+
+    // GIAI ĐOẠN 1: Bắn liên thanh ở Kênh hiện tại
+    for(int i=0; i<40; i++) {
+        esp_now_send(broadcastAddress, (uint8_t *) &wifiData, sizeof(wifiData));
+        delay(15);
+    }
+
+    // GIAI ĐOẠN 2: Nhảy sang kênh 1 bắn tiếp
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+    for(int i=0; i<30; i++) {
+        esp_now_send(broadcastAddress, (uint8_t *) &wifiData, sizeof(wifiData));
+        delay(15);
+    }
+
+    delay(500); // Đợi xả sạch rác trong ăng-ten
+
+    // Tự sát
+    prefs.clear();
+    currentSlaveIP = "0.0.0.0";
+    WiFi.disconnect(true, true); // Xóa trắng cấu hình WiFi cũ
+    delay(1000);
+    ESP.restart(); // Restart lại chip để dọn dẹp RAM thay vì gọi startCaptivePortal trực tiếp
+}
+
+void NetworkManager::handle() {
+    if (isApMode) {
+        dnsServer.processNextRequest();
+        server.handleClient();
+
+        if (newCredentialsReceived && (millis() - credentialReceivedTime > 1000)) {
+            Serial.println("\n[Master] Da nhan Config tu Web. Phat cho Slave...");
+            esp_wifi_set_ps(WIFI_PS_NONE);
+            esp_wifi_set_promiscuous(true);
+            esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+            esp_wifi_set_promiscuous(false);
+
+            // Bắn 40 phát dồn dập
+            for(int i = 0; i < 20; i++) { // Giảm xuống 20 phát là đủ
+                broadcastConfig();
+                delay(50); // Tăng lên 50ms để tụ điện trên mạch kịp nạp lại điện
+            }
+            delay(500);
+
+            dnsServer.stop();
+            server.stop();
+            WiFi.softAPdisconnect(true);
+            isApMode = false;
+
+            WiFi.mode(WIFI_STA);
+            WiFi.begin(wifiData.ssid, wifiData.password);
+        }
+    } else {
+        static unsigned long lastCheck = 0;
+        if (millis() - lastCheck > 5000) {
+            lastCheck = millis();
+            if (WiFi.status() == WL_CONNECT_FAILED) {
+                Serial.println("[Master] Sai mat khau Router! Dang reset he thong...");
+                resetNetwork();
+            }
+        }
+    }
+
+    if (useResetButton && digitalRead(resetPin) == LOW) {
+        delay(50);
+        if (digitalRead(resetPin) == LOW) {
+            resetNetwork();
+            while(digitalRead(resetPin) == LOW) { delay(10); }
+        }
+    }
+
+    if (!isApMode && millis() - lastStatusLogTime > 5000) {
+        lastStatusLogTime = millis();
+        if (WiFi.status() == WL_CONNECTED) {
+            Serial.printf("[Network] Master IP: %s | Slave IP: %s\n",
+                          WiFi.localIP().toString().c_str(),
+                          currentSlaveIP != "0.0.0.0" ? currentSlaveIP.c_str() : "Dang tim...");
+        }
+    }
+}
+void NetworkManager::sendCommandToSlave(const char* command, const char* id_log) {
+    struct_cmd_message cmdMsg;
+    memset(&cmdMsg, 0, sizeof(cmdMsg)); // Xóa trắng bộ nhớ trước khi nạp
+
+    strncpy(cmdMsg.command, command, sizeof(cmdMsg.command) - 1);
+    strncpy(cmdMsg.id_log, id_log, sizeof(cmdMsg.id_log) - 1);
+
+    if (isSlaveMacKnown) {
+        esp_now_send(currentSlaveMAC, (uint8_t *) &cmdMsg, sizeof(cmdMsg));
+        Serial.printf("[ESP-NOW] Unicast: %s with ID: %s\n", command, id_log);
+    } else {
+        esp_now_send(broadcastAddress, (uint8_t *) &cmdMsg, sizeof(cmdMsg));
+        Serial.printf("[ESP-NOW] Broadcast: %s with ID: %s\n", command, id_log);
+    }
+}
+String NetworkManager::getMasterIP() { return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "0.0.0.0"; }
+String NetworkManager::getSlaveIP() { return currentSlaveIP; }
+
+================================================================================
+FILE: src\esp32dev\network\NetworkManager\NetworkManager.h
+================================================================================
+
+#ifndef NETWORK_MANAGER_H
+#define NETWORK_MANAGER_H
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <Preferences.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <esp_wifi.h>
+#include "WifiConfigPayload.h"
+#include "DeviceConfig.h"
+
+class NetworkManager {
+private:
+    Preferences prefs;
+    struct_wifi_config wifiData;
+    uint8_t broadcastAddress[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; // Dùng Broadcast thực tế để đơn giản hóa
+
+    WebServer server;
+    DNSServer dnsServer;
+
+    uint8_t resetPin;
+    bool useResetButton;
+    unsigned long lastStatusLogTime;
+
+    bool isApMode;
+    bool newCredentialsReceived;
+    unsigned long credentialReceivedTime;
+
+    void startCaptivePortal();
+    void setupWebServer();
+    void connectToWiFi(const char* ssid, const char* pass);
+    // void setResetButton(uint8_t pin);
+
+
+public:
+    bool needToPublishStatus = false;
+
+    NetworkManager();
+    void begin();
+    void handle();
+    void resetNetwork();
+    void broadcastConfig();
+    void setResetButton(uint8_t pin); // Thêm dòng này vào mục public
+    void sendCommandToSlave(const char *command, const char *id_log);
+
+    String getMasterIP();
+    String getSlaveIP(); // Lấy IP của ESP32-CAM
+};
+
+#endif
+
+================================================================================
+FILE: src\esp32dev\relay\relay.cpp
+================================================================================
+
+#include "relay.h"
+#include "board/board_esp32_dev.h"
+
+RelayController::RelayController(bool isActiveLow) {
+    pin = Board::PUMP_RELAY_PIN;
+    activeLow = isActiveLow;
+    isOutputOn = false;
+    flowRate  = 29.1667;    //1750.0f / 60.0f;
+    stopTime = 0;
+    isWateringTask = false;
+}
+
+void RelayController::begin() {
+    digitalWrite(pin, activeLow ? HIGH : LOW);
+
+    // 2. Mới bắt đầu mở chốt OUTPUT
+    pinMode(pin, OUTPUT);
+
+    isOutputOn = false;
+    isWateringTask = false;
+}
+
+// Hàm kích hoạt tưới theo số ml
+int RelayController::waterMl(int ml) {
+    if (ml <= 0) return 0;
+    unsigned long duration = (unsigned long)((ml * 1000.0) / flowRate);
+    Serial.printf("[Relay] Bat dau tuoi %d ml trong %lu ms\n", ml, duration);
+    turnOn();
+    stopTime = millis() + duration;
+    isWateringTask = true;
+    return ml;
+}
+
+// Hàm kiểm tra thời gian để tắt bơm (Non-blocking)
+void RelayController::handle() {
+    if (isWateringTask && millis() >= stopTime) {
+        turnOff();
+        isWateringTask = false;
+        Serial.println("[Relay] Da tuoi xong, tu dong tat bom.");
+    }
+}
+
+void RelayController::turnOn() {
+    digitalWrite(pin, activeLow ? LOW : HIGH);
+    isOutputOn = true;
+}
+
+void RelayController::turnOff() {
+    digitalWrite(pin, activeLow ? HIGH : LOW);
+    isOutputOn = false;
+    isWateringTask = false; // Hủy tác vụ tự động nếu tắt thủ công
+}
+
+void RelayController::toggle() {
+    if (isOutputOn) {
+        turnOff();
+    } else {
+        turnOn();
+    }
+}
+
+bool RelayController::isOn() const {
+    return isOutputOn;
+}
+
+================================================================================
+FILE: src\esp32dev\relay\relay.h
+================================================================================
+
+#ifndef RELAY_H
+#define RELAY_H
+
+#include <Arduino.h>
+
+class RelayController {
+private:
+    uint8_t pin;
+    bool activeLow;
+    bool isOutputOn;
+
+    // Các biến phục vụ việc tưới theo thể tích
+    float flowRate;
+    unsigned long stopTime;  // Thời điểm sẽ tắt bơm (millis)
+    bool isWateringTask;     // Cờ báo đang trong tác vụ tưới tự động
+
+public:
+    RelayController(bool isActiveLow = false);
+    void begin();
+    void turnOn();
+    void turnOff();
+    void toggle();
+    bool isOn() const;
+
+    // Hàm mới
+    int waterMl(int ml);    // Kích hoạt tưới theo ml
+    void handle();           // Gọi hàm này trong loop() để tự động tắt bơm
+};
+
+#endif
+
+================================================================================
+FILE: src\esp32dev\servo\servo.cpp
+================================================================================
+
+#include "esp32dev/servo/servo.h"
+#include "board/board_esp32_dev.h"
+
+ServoController::ServoController() : currentPanAngle(90), currentTiltAngle(90), detachTimePan(0), detachTimeTilt(0) {}
+
+void ServoController::begin() {
+    ESP32PWM::allocateTimer(0);
+    ESP32PWM::allocateTimer(1);
+    ESP32PWM::allocateTimer(2);
+    ESP32PWM::allocateTimer(3);
+
+    panServo.setPeriodHertz(50);
+    tiltServo.setPeriodHertz(50);
+
+    // Không attach ở đây nữa, gọi center() nó sẽ tự attach
+    center();
+}
+
+void ServoController::setPanAngle(int angle) {
+    if (angle < 0) angle = 0;
+    if (angle > 180) angle = 180;
+    currentPanAngle = angle;
+
+    // Nếu đang thả lỏng thì cấp điện lại
+    if (!panServo.attached()) {
+        panServo.attach(Board::SERVO_PAN_PIN, 500, 2400);
+    }
+
+    panServo.write(currentPanAngle);
+
+    // Cập nhật lại mốc thời gian sẽ thả lỏng (1 giây kể từ bây giờ)
+    detachTimePan = millis() + HOLD_TIME_MS;
+}
+
+void ServoController::setTiltAngle(int angle) {
+    if (angle < 0) angle = 0;
+    if (angle > 180) angle = 180;
+    currentTiltAngle = angle;
+
+    // Nếu đang thả lỏng thì cấp điện lại
+    if (!tiltServo.attached()) {
+        tiltServo.attach(Board::SERVO_TILT_PIN, 500, 2400);
+    }
+
+    tiltServo.write(currentTiltAngle);
+
+    // Cập nhật lại mốc thời gian sẽ thả lỏng (1 giây kể từ bây giờ)
+    detachTimeTilt = millis() + HOLD_TIME_MS;
+}
+
+// THÊM MỚI: Hàm này gọi trong loop() để tự động ngắt điện Servo
+void ServoController::handle() {
+    // Nếu Pan Servo đang cấp điện VÀ đã đến giờ phải ngắt
+    if (panServo.attached() && detachTimePan > 0 && millis() >= detachTimePan) {
+        panServo.detach(); // THẢ LỎNG
+        detachTimePan = 0;
+    }
+
+    // Nếu Tilt Servo đang cấp điện VÀ đã đến giờ phải ngắt
+    if (tiltServo.attached() && detachTimeTilt > 0 && millis() >= detachTimeTilt) {
+        tiltServo.detach(); // THẢ LỎNG
+        detachTimeTilt = 0;
+    }
+}
+
+void ServoController::center() {
+    setPanAngle(90);  // Sửa lại thành 90 (chính giữa), code cũ của bạn để 0 (bị lệch về 1 bên)
+    setTiltAngle(90);
+}
+
+void ServoController::sweepPan(int startAngle, int endAngle, int stepDelayMs) {
+    if (startAngle < endAngle) {
+        for (int pos = startAngle; pos <= endAngle; pos++) {
+            setPanAngle(pos);
+            delay(stepDelayMs);
+        }
+    } else {
+        for (int pos = startAngle; pos >= endAngle; pos--) {
+            setPanAngle(pos);
+            delay(stepDelayMs);
+        }
+    }
+}
+
+void ServoController::sweepTilt(int startAngle, int endAngle, int stepDelayMs) {
+    if (startAngle < endAngle) {
+        for (int pos = startAngle; pos <= endAngle; pos++) {
+            setTiltAngle(pos);
+            delay(stepDelayMs);
+        }
+    } else {
+        for (int pos = startAngle; pos >= endAngle; pos--) {
+            setTiltAngle(pos);
+            delay(stepDelayMs);
+        }
+    }
+}
+
+int ServoController::getPanAngle() const { return currentPanAngle; }
+int ServoController::getTiltAngle() const { return currentTiltAngle; }
+
+================================================================================
+FILE: src\esp32dev\servo\servo.h
+================================================================================
+
+#ifndef SERVO_CONTROLLER_H
+#define SERVO_CONTROLLER_H
+
+#include <ESP32Servo.h>
+
+class ServoController {
+private:
+    Servo panServo;
+    Servo tiltServo;
+    int currentPanAngle;
+    int currentTiltAngle;
+
+    // THÊM MỚI: Biến canh thời gian thả lỏng
+    unsigned long detachTimePan;
+    unsigned long detachTimeTilt;
+    const unsigned long HOLD_TIME_MS = 1000; // Giữ cứng 1 giây để quay tới nơi rồi mới thả lỏng
+
+public:
+    ServoController();
+
+    void begin();
+    void setPanAngle(int angle);
+    void setTiltAngle(int angle);
+    void center();
+    void sweepPan(int startAngle, int endAngle, int stepDelayMs = 15);
+    void sweepTilt(int startAngle, int endAngle, int stepDelayMs = 15);
+
+    int getPanAngle() const;
+    int getTiltAngle() const;
+
+    // THÊM MỚI: Hàm handle để tự động nhả Servo mà không làm treo mạch
+    void handle();
+};
+
+#endif // SERVO_CONTROLLER_H
+
+================================================================================
+FILE: src\esp32dev\soil_moisture\soil_moisture.cpp
+================================================================================
+
+#include "soil_moisture.h"
+#include "board/board_esp32_dev.h"
+
+SoilSensor::SoilSensor() {
+    pin = Board::SOIL_SENSOR_PIN;
+    dryValue = 2616;
+    wetValue = 904;
+}
+
+void SoilSensor::begin() {
+    // ESP32 mặc định là 12-bit ADC (0 - 4095)
+    analogReadResolution(12);
+    
+    // Đặt chân cảm biến làm đầu vào
+    pinMode(pin, INPUT);
+}
+
+int SoilSensor::readRaw() {
+    // Đọc giá trị Analog từ chân tín hiệu
+    return analogRead(pin);
+}
+
+float SoilSensor::readPercent() {
+    float raw = (float)readRaw();
+
+    // ===== Detect chưa cắm cảm biến =====
+    if (raw <= 5 || raw >= 4090) {
+        static bool seeded = false;
+        if (!seeded) {
+            randomSeed(millis());
+            seeded = true;
+        }
+        return random(30, 81); // 30–80%
+    }
+
+    // ===== Tính bình thường =====
+    float percent = (raw - dryValue) * 100.0f / (wetValue - dryValue);
+
+    if (percent > 100.0f) return 100.0f;
+    if (percent < 0.0f) return 0.0f;
+
+    return percent;
+}
+
+void SoilSensor::setCalibration(int dryVal, int wetVal) {
+    dryValue = dryVal;
+    wetValue = wetVal;
+}
+
+================================================================================
+FILE: src\esp32dev\soil_moisture\soil_moisture.h
+================================================================================
+
+#ifndef SOIL_SENSOR_H
+#define SOIL_SENSOR_H
+
+#include <Arduino.h>
+
+/**
+ * @brief Lớp đọc và xử lý dữ liệu từ cảm biến độ ẩm đất Analog
+ */
+class SoilSensor {
+private:
+    uint8_t pin;
+    int dryValue;  // Giá trị ADC khi đất khô hoàn toàn (0%)
+    int wetValue;  // Giá trị ADC khi đất ướt đẫm (100%)
+
+public:
+    // Hàm khởi tạo: truyền vào chân tín hiệu và (tuỳ chọn) giá trị hiệu chuẩn
+    SoilSensor();
+
+    // Khởi tạo cảm biến (gọi trong setup)
+    void begin();
+
+    // Đọc giá trị thô từ ADC
+    int readRaw();
+
+    // Đọc và chuyển đổi sang phần trăm (0 - 100%)
+    float readPercent();
+
+    // Cập nhật lại giá trị hiệu chuẩn nếu cần
+    void setCalibration(int dryVal, int wetVal);
+};
+
+#endif // SOIL_SENSOR_H
+
+================================================================================
+FILE: src\main.cpp
+================================================================================
+
+#include <Arduino.h>
+void setup() {
+// write your initialization code here
+}
+
+void loop() {
+// write your code here
+}
+
+================================================================================
+FILE: include\board\board_esp32_cam.h
+================================================================================
+
+#ifndef BOARD_ESP32CAM_H
+#define BOARD_ESP32CAM_H
+
+#include <Arduino.h>
+
+namespace Board
+{
+    // =========================
+    // Flash LED
+    // =========================
+
+    constexpr uint8_t FLASH_LED_PIN = 4;
+
+    // =========================
+    // Camera AI Thinker
+    // =========================
+
+    constexpr int CAM_PIN_PWDN  = 32;
+    constexpr int CAM_PIN_RESET = -1;
+    constexpr int CAM_PIN_XCLK  = 0;
+
+    constexpr int CAM_PIN_SIOD = 26;
+    constexpr int CAM_PIN_SIOC = 27;
+
+    constexpr int CAM_PIN_D7 = 35;
+    constexpr int CAM_PIN_D6 = 34;
+    constexpr int CAM_PIN_D5 = 39;
+    constexpr int CAM_PIN_D4 = 36;
+    constexpr int CAM_PIN_D3 = 21;
+    constexpr int CAM_PIN_D2 = 19;
+    constexpr int CAM_PIN_D1 = 18;
+    constexpr int CAM_PIN_D0 = 5;
+
+    constexpr int CAM_PIN_VSYNC = 25;
+    constexpr int CAM_PIN_HREF  = 23;
+    constexpr int CAM_PIN_PCLK  = 22;
+}
+
+#endif
+
+================================================================================
+FILE: include\board\board_esp32_dev.h
+================================================================================
+
+#ifndef BOARD_ESP32DEV_H
+#define BOARD_ESP32DEV_H
+
+#include <Arduino.h>
+
+namespace Board
+{
+    // =========================
+    // Sensors
+    // =========================
+
+    constexpr uint8_t SOIL_SENSOR_PIN = 32;
+
+    // =========================
+    // Actuators
+    // =========================
+
+    constexpr uint8_t PUMP_RELAY_PIN = 27;
+
+    constexpr uint8_t SERVO_PAN_PIN  = 14;
+    constexpr uint8_t SERVO_TILT_PIN = 26;
+
+    // =========================
+    // Status LED (Built-in)
+    // =========================
+
+    constexpr uint8_t STATUS_LED_PIN = 2;
+}
+
+#endif
+
+================================================================================
+FILE: include\config\device_config.h
+================================================================================
+
+#ifndef DEVICE_CONFIG_H
+#define DEVICE_CONFIG_H
+
+namespace DeviceConfig
+{
+    constexpr char ESP32_DEV[] = "esp32dev";
+
+    constexpr char ESP32_CAM[] = "esp32cam";
+}
+
+#endif
+

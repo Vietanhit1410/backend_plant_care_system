@@ -1,0 +1,14 @@
+{
+  "purple_blotch": {
+    "water_multiplier": 0.8,
+    "block_auto_irrigation": false,
+    "system_action": "Giảm 20% lượng nước để đất khô thoáng, hạn chế nấm lây lan.",
+    "system_cannot": ["Cắt bỏ các lá bị đốm tím mang đi tiêu hủy.", "Phun thuốc gốc đồng (Copper)."]
+  },
+  "root_rot": {
+    "water_multiplier": 0.0,
+    "block_auto_irrigation": true,
+    "system_action": "Ngừng tưới hoàn toàn.",
+    "system_cannot": ["Nhổ cây lên kiểm tra rễ, thay đất mới có độ thoát nước tốt hơn."]
+  }
+}

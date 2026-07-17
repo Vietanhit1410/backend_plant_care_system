@@ -1,0 +1,43 @@
+{
+  "biological_profile": {
+    "ideal_range": {
+      "soil_moisture": { "min": 40.0, "max": 75.0, "target": 60.0, "critical": 30.0 },
+      "temperature": { "min": 15.0, "max": 30.0 },
+      "humidity": { "min": 45.0, "max": 65.0 },
+      "uv_index": { "max": 8.0 },
+      "wind_speed": { "max": 5.0 }
+    },
+    "base_weights": { "vpd": 0.6, "wind": 0.2, "uv": 0.2 }
+  },
+  "environmental_factors": {
+    "vpd_high_slope": 0.2,
+    "vpd_low_slope": 0.3,
+    "uv_slope": 0.05,
+    "wind_slope": 0.05,
+    "pressure_slope": 0.02,
+    "factor_max_limit": 1.5,
+    "factor_min_limit": 0.7
+  },
+  "rain_strategy": {
+    "min_prob": 75.0,
+    "reduction_factor": 0.1,
+    "critical_moisture": 30.0
+  },
+  "stability_and_learning": {
+    "deadzone_threshold": 1.5,
+    "interference_limit": 5.0,
+    "learning_rate_alpha": 0.2,
+    "max_delta_step_percent": 15.0,
+    "outlier_threshold_percent": 50.0,
+    "confidence_weights": {
+      "history_consistency": 0.4,
+      "sensor_stability": 0.3,
+      "weather_alignment": 0.3
+    }
+  },
+  "pump_hardware": {
+    "min_ml": 50,
+    "max_ml": 800,
+    "safety_margin": 5.0
+  }
+}

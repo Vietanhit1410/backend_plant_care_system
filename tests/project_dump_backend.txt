@@ -1,0 +1,4317 @@
+========================================================================================================================
+PROJECT STRUCTURE
+========================================================================================================================
+
+leeva_datn_backend
+├── app
+│   ├── api
+│   │   ├── v1
+│   │   │   ├── admin.py
+│   │   │   ├── auth.py
+│   │   │   ├── dashboard.py
+│   │   │   ├── devices.py
+│   │   │   ├── diagnosis.py
+│   │   │   ├── lab.py
+│   │   │   ├── logs.py
+│   │   │   ├── packages.py
+│   │   │   └── weather.py
+│   │   ├── __init__.py
+│   │   └── deps.py
+│   ├── core
+│   │   ├── config.py
+│   │   ├── database.py
+│   │   ├── logger_config.py
+│   │   ├── package_config.py
+│   │   ├── security.py
+│   │   └── ws_manager.py
+│   ├── data
+│   ├── infrastructure
+│   │   ├── __init__.py
+│   │   ├── ai_engine.py
+│   │   ├── mqtt_client.py
+│   │   └── storage.py
+│   ├── models
+│   │   ├── __init__.py
+│   │   ├── device.py
+│   │   ├── device_knowledge.py
+│   │   ├── enums.py
+│   │   ├── package.py
+│   │   ├── plant_log.py
+│   │   ├── user.py
+│   │   └── weather.py
+│   ├── schemas
+│   │   ├── __init__.py
+│   │   ├── device.py
+│   │   ├── diagnosis.py
+│   │   ├── package.py
+│   │   ├── plant_log.py
+│   │   └── user.py
+│   ├── services
+│   │   ├── smart_engine
+│   │   │   ├── __init__.py
+│   │   │   ├── environmental.py
+│   │   │   ├── learning.py
+│   │   │   ├── orchestrator.py
+│   │   │   ├── planner.py
+│   │   │   └── stability.py
+│   │   ├── __init__.py
+│   │   ├── diagnosis_service.py
+│   │   ├── mqtt_service.py
+│   │   ├── pipeline_service.py
+│   │   └── weather_service.py
+│   ├── templates
+│   ├── __init__.py
+│   └── main.py
+├── data
+├── packages
+│   ├── onion
+│   │   ├── care_actions.json
+│   │   ├── checklist.json
+│   │   ├── diseases.json
+│   │   ├── model.pt
+│   │   └── params.json
+│   └── tomato
+├── utils
+│   └── package_loader.py
+├── .env
+├── .gitignore
+├── requirements.txt
+├── run_auto.py
+└── test.db
+
+========================================================================================================================
+PROJECT SOURCE CODE
+========================================================================================================================
+
+
+========================================================================================================================
+FILE: .env
+========================================================================================================================
+
+PROJECT_NAME=Onion_IoT_System
+SECRET_KEY=SECRET_KEY_FOR_JWT_TOKEN_SHOULD_BE_CHANGED
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=10080
+DATABASE_URL=sqlite:///./test.db
+
+MQTT_BROKER=broker.hivemq.com
+MQTT_PORT=1883
+MQTT_USER=None
+MQTT_PASSWORD=None
+BACKEND_URL=https://geography-much-lists-viewed.trycloudflare.com
+BASE_PATH_PACKAGE=packages
+
+
+========================================================================================================================
+FILE: requirements.txt
+========================================================================================================================
+
+# --- Web Framework & Server ---
+
+fastapi==0.110.0
+uvicorn[standard]==0.27.1
+python-multipart==0.0.22
+
+# --- Database & Migrations ---
+
+sqlalchemy==2.0.27
+alembic==1.13.1
+
+# --- Security & Authentication ---
+
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+python-jose[cryptography]==3.3.0
+python-dotenv==1.0.1
+pydantic==2.6.4
+pydantic-settings==2.2.1
+
+# --- IoT & Communication ---
+
+paho-mqtt==1.6.1
+httpx==0.27.0
+
+# --- AI & Image Processing ---
+
+torch==2.2.1
+torchvision==0.17.1
+ultralytics==8.3.0
+
+numpy==1.26.4
+Pillow==10.2.0
+opencv-python==4.9.0.80
+
+# --- Utilities ---
+
+python-dateutil==2.8.2
+requests==2.31.0
+
+# --- Testing ---
+
+pytest==8.2.0
+
+starlette
+
+
+========================================================================================================================
+FILE: run_auto.py
+========================================================================================================================
+
+import os
+import re
+import subprocess
+import uvicorn
+
+from app.core.config import settings
+
+
+def update_env_file(new_domain: str):
+    env_path = ".env"
+
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+
+        with open(env_path, "w", encoding="utf-8") as f:
+            for line in lines:
+                if line.startswith("BACKEND_URL="):
+                    f.write(f"BACKEND_URL=https://{new_domain}\n")
+                else:
+                    f.write(line)
+
+    settings.BACKEND_URL = f"https://{new_domain}"
+
+    print(f"✅ BACKEND_URL = {settings.BACKEND_URL}")
+
+
+def start_cloudflared():
+    print("⏳ Đang dọn Tunnel cũ...")
+
+    if os.name == "nt":
+        os.system("taskkill /f /im cloudflared.exe >nul 2>&1")
+    else:
+        os.system("pkill -f cloudflared >/dev/null 2>&1")
+
+    print("🌐 Đang tạo Tunnel mới...")
+
+    process = subprocess.Popen(
+        [
+            "cloudflared",
+            "tunnel",
+            "--url",
+            "http://localhost:8000"
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1
+    )
+
+    for line in process.stdout:
+
+        print(line, end="")
+
+        match = re.search(
+            r"https://([a-zA-Z0-9-]+\.trycloudflare\.com)",
+            line
+        )
+
+        if match:
+
+            domain = match.group(1)
+
+            print(f"\n🎉 Domain mới: {domain}")
+
+            update_env_file(domain)
+
+            return process
+
+    raise RuntimeError("Không lấy được Cloudflare Domain")
+
+
+if __name__ == "__main__":
+
+    cf_process = start_cloudflared()
+
+    print("\n🚀 Khởi động FastAPI...\n")
+
+    try:
+
+        uvicorn.run(
+            "app.main:app",
+            host="0.0.0.0",
+            port=8000,
+            reload=False
+        )
+
+    finally:
+
+        print("\n🛑 Đóng Cloudflared...")
+
+        cf_process.kill()
+
+
+========================================================================================================================
+FILE: app\__init__.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: app\main.py
+========================================================================================================================
+
+from fastapi import FastAPI, Query
+from fastapi.staticfiles import StaticFiles
+from fastapi import WebSocket, WebSocketDisconnect
+from jose import jwt, JWTError
+from starlette.middleware.cors import CORSMiddleware
+import os
+
+# Import thêm SessionLocal, User và get_password_hash
+from app.core.database import engine, Base, SessionLocal
+from app.models import Device
+from app.models.user import User
+from app.core.security import get_password_hash
+
+from app.api.v1 import auth, devices, diagnosis, logs, weather, admin, packages, dashboard, lab
+from app.core.config import settings
+from app.core.ws_manager import manager
+from app.infrastructure.mqtt_client import mqtt_manager
+
+# Tạo bảng trong database (Nếu chưa có)
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="Onion IoT System Backend")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=".*",
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        settings.BACKEND_URL
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount thư mục lưu ảnh
+if not os.path.exists("data/uploads"):
+    os.makedirs("data/uploads")
+app.mount("/static", StaticFiles(directory="data/uploads"), name="static")
+
+
+# ========================================================
+# HÀM TẠO TÀI KHOẢN ADMIN MẶC ĐỊNH
+# ========================================================
+def create_default_admin():
+    db = SessionLocal()
+    try:
+        # Kiểm tra xem đã có admin nào trong hệ thống chưa
+        admin_exists = db.query(User).filter(User.role == "admin").first()
+        if not admin_exists:
+            # Tạo tài khoản Admin mặc định
+            default_admin = User(
+                phone_num="111111111",  # Tài khoản đăng nhập là chữ "admin" (hoặc bạn có thể để SĐT tùy ý)
+                password=get_password_hash("111111111"),  # Mật khẩu mặc định
+                role="admin"
+            )
+            db.add(default_admin)
+            db.commit()
+            print("✅ Đã tạo tài khoản Admin mặc định thành công!")
+        else:
+            print("ℹ️ Tài khoản Admin đã tồn tại. Bỏ qua khởi tạo.")
+    except Exception as e:
+        print(f"❌ Lỗi khi tạo Admin: {e}")
+    finally:
+        db.close()
+
+
+# ========================================================
+
+
+# Khởi chạy MQTT Client và Tạo Admin khi Server bật
+@app.on_event("startup")
+def startup_event():
+    # 1. Chạy hàm tạo Admin (Từ code trước)
+    create_default_admin()
+
+    # 2. Khởi chạy MQTT
+    mqtt_manager.start()
+
+# Đăng ký các Router
+app.include_router(auth.router, prefix="/api/v1/auth", tags=["Authentication"])
+app.include_router(devices.router, prefix="/api/v1/devices", tags=["Devices"])
+app.include_router(diagnosis.router, prefix="/api/v1/diagnosis", tags=["AI & Diagnosis"])
+app.include_router(logs.router, prefix="/api/v1/logs", tags=["History"])
+app.include_router(weather.router, prefix="/api/v1/weather", tags=["Weather"])
+app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
+app.include_router(packages.router, prefix="/api/v1/packages", tags=["Plant Packages"])
+app.include_router(dashboard.router, prefix="/api/v1/dashboard", tags=["Dashboard"])
+app.include_router(lab.router, prefix="/api/v1", tags=["lab"])
+
+
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to Onion IoT API", "docs": "/docs"}
+
+
+@app.websocket("/api/v1/ws")  # 1. Sửa đường dẫn cho khớp với Frontend
+async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
+    # 2. BẮT BUỘC PHẢI ACCEPT TRƯỚC TIÊN
+    await websocket.accept()
+
+    try:
+        # Giải mã token
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        user_id = int(payload.get("sub"))
+    except (JWTError, ValueError, TypeError) as e:
+        print(f"❌ [WebSocket Auth Lỗi]: {e}")
+        # 3. Đuổi ra nếu token sai (Lúc này gọi close() mới hợp lệ)
+        await websocket.close(code=1008)
+        return
+
+    # 4. Lưu vào Manager nếu hợp lệ
+    await manager.connect(user_id, websocket)
+    print(f"🟢 WebSocket: User {user_id} connected!")
+
+    try:
+        while True:
+            data = await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(user_id, websocket)
+        print(f"🔴 WebSocket: User {user_id} disconnected!")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+
+========================================================================================================================
+FILE: app\api\__init__.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: app\api\deps.py
+========================================================================================================================
+
+from fastapi import Depends, HTTPException, status, Header
+from fastapi.security import OAuth2PasswordBearer
+from jose import jwt, JWTError
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.models.device_knowledge import DeviceKnowledge
+from app.models.user import User
+from app.models.device import Device, DeviceStatus
+
+# Định nghĩa đường dẫn lấy token cho Swagger UI
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/login")
+
+def get_current_user(
+    db: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme)
+) -> User:
+    """
+    Xác thực Token JWT từ Header Authorization.
+    Trích xuất user_id từ trường 'sub' trong payload.
+    """
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Phiên đăng nhập hết hạn hoặc không hợp lệ",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        # Giải mã token bằng Secret Key
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM]
+        )
+        user_id: str = payload.get("sub")
+        if user_id is None:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+
+    # Kiểm tra User trong Database
+    user = db.query(User).filter(User.id_user == int(user_id)).first()
+    if user is None:
+        raise credentials_exception
+    return user
+
+def validate_device_ownership(
+    id_device: str, # Nhận từ Path parameter hoặc Query của API
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> Device:
+    """
+    Dependency dùng để kiểm tra xem thiết bị có thuộc về người dùng đang đăng nhập không.
+    Sử dụng cho các API như: Điều khiển, Lấy lịch sử, Cập nhật cấu hình cây.
+    """
+    device = db.query(Device).filter(
+        Device.id_device == id_device,
+        Device.id_user == current_user.id_user
+    ).first()
+
+    if not device:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền truy cập vào thiết bị này hoặc thiết bị không tồn tại"
+        )
+    return device
+
+
+def get_current_active_device(
+        db: Session = Depends(get_db),
+        current_user: User = Depends(get_current_user)
+) -> Device:
+    """
+    Dependency lấy thiết bị người dùng đang chọn để làm việc.
+    """
+    if not current_user.current_device_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Vui lòng chọn một thiết bị từ danh sách để bắt đầu phiên làm việc."
+        )
+
+    device = db.query(Device).filter(
+        Device.id_device == current_user.current_device_id,
+        Device.id_user == current_user.id_user  # Chốt chặn quan trọng nhất
+    ).first()
+
+    if not device:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Thiết bị đang chọn không tồn tại hoặc không thuộc quyền sở hữu của bạn."
+        )
+    if device.status == DeviceStatus.WAITING_CONFIG:
+        raise HTTPException(
+            status_code=status.HTTP_426_UPGRADE_REQUIRED,  # Mã lỗi báo hiệu cần hành động thêm
+            detail="Thiết bị chưa hoàn tất cấu hình thông tin cây trồng."
+        )
+
+    return device
+
+def get_device_knowledge():
+    db: Session = Depends(get_db)
+    device: Device = Depends(get_current_active_device)
+    return (
+        db.query(DeviceKnowledge)
+        .join(Device, Device.id_device == DeviceKnowledge.id_device)
+        .filter(
+            DeviceKnowledge.id_device == device.id_device,
+            DeviceKnowledge.id_package == device.id_package,
+            Device.id_user == device.id_user,
+        )
+        .first()
+    )
+def get_current_admin(
+    current_user: User = Depends(get_current_user)
+) -> User:
+    """
+    Dependency kiểm tra quyền Admin.
+    Chỉ cho phép tài khoản có role='admin' đi qua.
+    """
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền truy cập vào khu vực Quản trị viên (Admin)."
+        )
+    return current_user
+
+
+========================================================================================================================
+FILE: app\api\v1\admin.py
+========================================================================================================================
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+from typing import List
+
+from app.core.database import get_db
+from app.api.deps import get_current_admin
+from app.models.user import User
+from app.models.device import Device, DeviceStatus
+from app.models.package import Package
+from app.models.plant_log import LogsPlant
+from app.models.weather import WeatherData
+
+# Thêm Pydantic schemas để response đẹp hơn
+from app.schemas.user import UserResponse
+from app.schemas.device import DeviceResponse
+from app.schemas.package import PackageResponse
+
+router = APIRouter()
+
+
+# ==========================================
+# 1. QUẢN LÝ THIẾT BỊ (DEVICES)
+# ==========================================
+
+@router.get("/devices", response_model=List[DeviceResponse])
+def admin_get_all_devices(skip: int = 0, limit: int = 100, db: Session = Depends(get_db),
+                          admin: User = Depends(get_current_admin)):
+    """Xem toàn bộ thiết bị trong hệ thống"""
+    return db.query(Device).offset(skip).limit(limit).all()
+
+
+@router.post("/devices/factory-init")
+def admin_init_device(id_device: str, name_device: str, db: Session = Depends(get_db),
+                      admin: User = Depends(get_current_admin)):
+    """Nhập thiết bị mới vào kho (Trước khi bán cho khách)"""
+    exists = db.query(Device).filter(Device.id_device == id_device).first()
+    if exists:
+        raise HTTPException(status_code=400, detail="ID thiết bị đã tồn tại")
+
+    new_device = Device(id_device=id_device, name_device=name_device, status=DeviceStatus.FACTORY)
+    db.add(new_device)
+    db.commit()
+    return {"message": "Thiết bị đã được khởi tạo trong kho."}
+
+
+@router.delete("/devices/{id_device}")
+def admin_delete_device(id_device: str, db: Session = Depends(get_db), admin: User = Depends(get_current_admin)):
+    """Xóa hoàn toàn thiết bị khỏi hệ thống"""
+    device = db.query(Device).filter(Device.id_device == id_device).first()
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    # Gửi lệnh reset xuống mạch (tùy chọn)
+    from app.infrastructure.mqtt_client import mqtt_manager
+    mqtt_manager.publish(f"iot/device/{id_device}/command", {"action": "reset_factory"})
+
+    db.delete(device)
+    db.commit()
+    return {"message": "Đã xóa thiết bị thành công."}
+
+
+# ==========================================
+# 2. QUẢN LÝ NGƯỜI DÙNG (USERS)
+# ==========================================
+
+@router.get("/users", response_model=List[UserResponse])
+def admin_get_all_users(skip: int = 0, limit: int = 100, db: Session = Depends(get_db),
+                        admin: User = Depends(get_current_admin)):
+    """Xem danh sách toàn bộ khách hàng"""
+    return db.query(User).offset(skip).limit(limit).all()
+
+
+@router.delete("/users/{id_user}")
+def admin_delete_user(id_user: int, db: Session = Depends(get_db), admin: User = Depends(get_current_admin)):
+    """Xóa người dùng, tự động nhả các thiết bị của họ về Factory"""
+    user = db.query(User).filter(User.id_user == id_user).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Không tìm thấy user")
+
+    # Giải phóng thiết bị của User này
+    devices = db.query(Device).filter(Device.id_user == id_user).all()
+    for dev in devices:
+        dev.id_user = None
+        dev.status = DeviceStatus.FACTORY
+        dev.claim_expires_at = None
+
+    db.delete(user)
+    db.commit()
+    return {"message": f"Đã xóa User {id_user} và giải phóng thiết bị của họ."}
+
+
+# ==========================================
+# 3. QUẢN LÝ GÓI CÂY TRỒNG (PACKAGES)
+# ==========================================
+# (Tính năng Thêm mới Gói đã có sẵn bên file packages.py)
+
+@router.delete("/packages/{id_package}")
+def admin_delete_package(id_package: str, db: Session = Depends(get_db), admin: User = Depends(get_current_admin)):
+    """Xóa một gói cây trồng"""
+    pkg = db.query(Package).filter(Package.id_package == id_package).first()
+    if not pkg:
+        raise HTTPException(status_code=404, detail="Không tìm thấy gói cây trồng này")
+
+    import shutil
+    import os
+    from app.core.config import settings
+
+    # Xóa folder vật lý chứa model và json
+    pkg_path = os.path.join(settings.BASE_PATH_PACKAGE, id_package)
+    if os.path.exists(pkg_path):
+        shutil.rmtree(pkg_path)
+
+    db.delete(pkg)
+    db.commit()
+    return {"message": "Đã xóa gói cây trồng và file hệ thống."}
+
+
+# ==========================================
+# 4. XEM TOÀN BỘ LOGS & WEATHER (READ-ONLY)
+# ==========================================
+
+@router.get("/logs")
+def admin_get_all_logs(skip: int = 0, limit: int = 200, db: Session = Depends(get_db),
+                       admin: User = Depends(get_current_admin)):
+    """Admin xem toàn bộ Logs của tất cả các máy (Trực quan hóa)"""
+    logs = db.query(LogsPlant).order_by(desc(LogsPlant.created_at)).offset(skip).limit(limit).all()
+    return logs
+
+
+@router.get("/weather")
+def admin_get_all_weather(skip: int = 0, limit: int = 200, db: Session = Depends(get_db),
+                          admin: User = Depends(get_current_admin)):
+    """Admin xem toàn bộ Data Thời tiết API đã kéo về"""
+    weather = db.query(WeatherData).order_by(desc(WeatherData.id_weather_data)).offset(skip).limit(limit).all()
+    return weather
+
+
+========================================================================================================================
+FILE: app\api\v1\auth.py
+========================================================================================================================
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import create_access_token, verify_password, get_password_hash
+from app.api.deps import get_current_user
+from app.models.user import User
+from app.schemas.user import UserCreate, Token, UserResponse
+
+router = APIRouter()
+
+
+@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED) # THÊM status_code VÀO ĐÂY
+def register(user_in: UserCreate, db: Session = Depends(get_db)):
+    """Đăng ký tài khoản mới bằng số điện thoại"""
+    # 1. Kiểm tra SĐT tồn tại
+    user_exists = db.query(User).filter(User.phone_num == user_in.phone_num).first()
+    if user_exists:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Số điện thoại này đã được sử dụng trên hệ thống"
+        )
+
+    # 2. Tạo User mới (Mật khẩu được hash tự động)
+    new_user = User(
+        phone_num=user_in.phone_num,
+        password=get_password_hash(user_in.password),
+        role="user"
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return new_user
+
+
+@router.post("/login", response_model=Token)
+def login(
+        db: Session = Depends(get_db),
+        form_data: OAuth2PasswordRequestForm = Depends()
+):
+    """Đăng nhập lấy Access Token."""
+    user = db.query(User).filter(User.phone_num == form_data.username).first()
+
+    if not user or not verify_password(form_data.password, user.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Số điện thoại hoặc mật khẩu không chính xác"
+        )
+
+    access_token = create_access_token(subject=user.id_user)
+
+    # TRẢ VỀ ROLE NGAY LÚC NÀY
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "role": user.role
+    }
+
+
+@router.get("/me", response_model=UserResponse)
+def get_me(current_user: User = Depends(get_current_user)):
+    """API giúp Frontend lấy lại thông tin user khi F5 trang (Stateless)"""
+    return current_user
+
+
+
+
+========================================================================================================================
+FILE: app\api\v1\dashboard.py
+========================================================================================================================
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+from datetime import datetime
+import logging
+
+from app.core.database import get_db
+from app.api.deps import get_current_user
+from app.models.user import User
+from app.models.device import Device
+from app.models.plant_log import LogsPlant
+from app.models.device_knowledge import DeviceKnowledge
+from app.models.enums import DeviceStatus, LogPlantStatus
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+@router.get("/current")
+def get_dashboard(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # 0. Khởi tạo các biến để tránh lỗi UnboundLocalError
+    current_action_state = "IDLE"
+    is_locked = False
+    active_manual_data = None
+    display_log_data = None
+    brain_data = None
+    busy_detail = None
+
+    # 1. PHÂN QUYỀN ADMIN
+    if current_user.role == "admin":
+        return {"current_action_state": "ADMIN_VIEW", "is_locked": False, "device": None, "latest_log": None,
+                "brain": None}
+
+    # 2. TÌM THIẾT BỊ ĐANG CHỌN (CHẶT CHẼ QUYỀN SỞ HỮU)
+    device = None
+    if current_user.current_device_id:
+        device = db.query(Device).filter_by(id_device=current_user.current_device_id,
+                                            id_user=current_user.id_user).first()
+        if not device:
+            current_user.current_device_id = None
+            db.commit()
+
+    # 3. XỬ LÝ TIMEOUT WAITING_WIFI & FACTORY
+    if device and device.status == DeviceStatus.WAITING_WIFI:
+        if device.claim_expires_at and datetime.now() > device.claim_expires_at:
+            expired_id = device.id_device
+            device.id_user = None
+            device.status = DeviceStatus.FACTORY
+            device.claim_expires_at = None
+            db.commit()
+            from app.infrastructure.mqtt_client import mqtt_manager
+            mqtt_manager.publish(f"iot/device/{expired_id}/command", {"action": "reset_wifi"})
+            device = None
+
+    if device and device.status == DeviceStatus.FACTORY:
+        device = None
+
+    # 4. THUẬT TOÁN AUTO-SELECT
+    if not device:
+        # Bổ sung thêm điều kiện quét cả máy WAITING_WIFI
+        device = db.query(Device).filter_by(id_user=current_user.id_user, status=DeviceStatus.ACTIVE).first() or \
+                 db.query(Device).filter_by(id_user=current_user.id_user, status=DeviceStatus.WAITING_CONFIG).first() or \
+                 db.query(Device).filter_by(id_user=current_user.id_user, status=DeviceStatus.WAITING_WIFI).first()
+        if device:
+            current_user.current_device_id = device.id_device
+            db.commit()
+
+    # 5. XỬ LÝ TRẠNG THÁI HỆ THỐNG & WATCHDOG
+    if not device:
+        current_action_state = "NO_DEVICE"
+        is_locked = True
+    elif device.status == DeviceStatus.WAITING_WIFI:
+        current_action_state = "WAITING_WIFI"
+        is_locked = True
+    elif device.status == DeviceStatus.WAITING_CONFIG:
+        current_action_state = "WAITING_CONFIG"
+        is_locked = True
+    else:
+        # Kiểm tra trạng thái bận (Busy states)
+        latest_log = db.query(LogsPlant).filter_by(id_device=device.id_device).order_by(
+            desc(LogsPlant.created_at)).first()
+
+        if latest_log:
+            busy_states = [
+                LogPlantStatus.WAITING_TELEMETRY, LogPlantStatus.WAITING_IMAGE,
+                LogPlantStatus.AI_PROCESSING, LogPlantStatus.WAITING_POST_WATER,
+                LogPlantStatus.WAITING_MOISTURE_AFTER
+            ]
+
+            # Tính thời gian trôi qua từ lúc tạo Log
+            time_diff = (datetime.now() - latest_log.created_at).total_seconds()
+
+            # BỌC LÓT 1: Quá 5 phút nhưng User không phản hồi (Và Task đếm ngầm trên RAM đã chết do Server restart)
+            if latest_log.diagnosis_status == LogPlantStatus.USER_PENDING and time_diff > 300:
+                logger.warning(f"🧹 Dọn rác: Log {latest_log.id_log} kẹt USER_PENDING quá 5p. Ép về USER_SKIP.")
+                latest_log.diagnosis_status = LogPlantStatus.USER_SKIP
+                latest_log.user_done = "Quá 5p không phản hồi (Bắt được bởi Dashboard)"
+                latest_log.system_action_desc = "Người dùng không xác nhận bệnh. Tự động bỏ qua (Skip)."
+                db.commit()
+                current_action_state = "IDLE"
+                is_locked = False
+
+            # BỌC LÓT 2: Quá 5 phút mà hệ thống vẫn kẹt ở trạng thái bận (Lỗi mạch, lỗi server sập ngầm)
+            elif latest_log.diagnosis_status in busy_states and time_diff > 300:
+                logger.warning(
+                    f"🧹 Dọn rác: Log {latest_log.id_log} kẹt {latest_log.diagnosis_status} quá 5p. Ép về FAILED.")
+                latest_log.diagnosis_status = LogPlantStatus.FAILED
+                latest_log.system_action_desc = (
+                                                            latest_log.system_action_desc or "") + " | Lỗi: Hệ thống mất điện/sập ngầm trong lúc xử lý."
+                db.commit()
+                current_action_state = "IDLE"
+                is_locked = False
+
+            # NẾU MỌI THỨ VẪN NẰM TRONG KHOẢNG THỜI GIAN AN TOÀN: Hiển thị trạng thái bình thường
+            else:
+                if latest_log.diagnosis_status in busy_states:
+                    current_action_state = "SYSTEM_BUSY"
+                    busy_detail = latest_log.diagnosis_status
+                    is_locked = True
+                elif latest_log.diagnosis_status == LogPlantStatus.USER_PENDING:
+                    current_action_state = "USER_PENDING"
+                    is_locked = True
+
+        # 6. DỮ LIỆU AUTO (Cách ly tuyệt đối)
+        display_log = db.query(LogsPlant).filter(
+            LogsPlant.id_device == device.id_device,
+            LogsPlant.trigger_source == "auto",
+            ~LogsPlant.diagnosis_status.in_([
+                LogPlantStatus.WAITING_TELEMETRY,
+                LogPlantStatus.WAITING_IMAGE,
+                LogPlantStatus.AI_PROCESSING,
+                LogPlantStatus.WAITING_POST_WATER,
+                LogPlantStatus.WAITING_MOISTURE_AFTER
+            ])
+        ).order_by(desc(LogsPlant.created_at)).first()
+
+        if display_log:
+            display_log_data = {
+                "id_log": display_log.id_log,
+                "created_at": display_log.created_at,
+                "moisture_before": display_log.moisture_before,
+                "moisture_after": display_log.moisture_after,
+                "water_amount": display_log.water_amount,
+                "diagnosis_status": display_log.diagnosis_status,
+                "ai_detected": display_log.ai_detected,
+                "url_image": display_log.url_image,
+                "system_action_desc": display_log.system_action_desc,
+                "system_advice": display_log.system_advice,  # THÊM DÒNG NÀY VÀO
+                "weather": {
+                    "temp": display_log.weather.temperature if display_log.weather else None,
+                    "hum": display_log.weather.humidity if display_log.weather else None,
+                    "wind": display_log.weather.wind_speed if display_log.weather else None,
+                    "uv": display_log.weather.uv_index if display_log.weather else None,
+                    "pressure": display_log.weather.pressure if display_log.weather else None,
+                    "rain_prob": display_log.weather.rain_probability if display_log.weather else None,
+                } if display_log.weather else None
+            }
+
+        # 7. DỮ LIỆU MANUAL (Cách ly tuyệt đối)
+        manual_log = db.query(LogsPlant).filter(
+            LogsPlant.id_device == device.id_device,
+            LogsPlant.trigger_source == "manual"
+        ).order_by(desc(LogsPlant.created_at)).first()
+
+        # CẬP NHẬT: Xóa các trạng thái thừa, CHỈ khóa UI nếu status đúng là USER_MANUAL_CARE
+        if manual_log and manual_log.diagnosis_status == LogPlantStatus.USER_MANUAL_CARE:
+            current_action_state = "MANUAL_MODE"
+            is_locked = True
+            active_manual_data = {
+                "id_log": manual_log.id_log,
+                "created_at": manual_log.created_at,
+                "moisture_before": manual_log.moisture_before,
+                "moisture_after": manual_log.moisture_after,
+                "water_amount": manual_log.water_amount,
+                "diagnosis_status": manual_log.diagnosis_status,
+                "url_image": manual_log.url_image,
+                "system_action_desc": manual_log.system_action_desc,
+                "trigger_source": manual_log.trigger_source,
+                "weather": {
+                    "temp": manual_log.weather.temperature if manual_log.weather else None,
+                    "hum": manual_log.weather.humidity if manual_log.weather else None
+                } if manual_log.weather else None
+            }
+
+        # 8. DỮ LIỆU BRAIN (KHÔNG THAY ĐỔI)
+        brain = db.query(DeviceKnowledge).filter_by(id_device=device.id_device).first()
+        if brain:
+            brain_data = {"learned_R_base": brain.learned_R_base, "learned_E": brain.learned_E}
+
+    return {
+        "current_action_state": current_action_state,
+        "is_locked": is_locked,
+        "busy_detail": busy_detail,
+        "device": {
+            "id": device.id_device,
+            "name": device.name_user_device,
+            "package_id": device.id_package,
+            "status": device.status,
+            "is_online": device.is_online
+        } if device else None,
+        "latest_log": display_log_data,
+        "active_manual_data": active_manual_data,
+        "brain": brain_data
+    }
+
+
+========================================================================================================================
+FILE: app\api\v1\devices.py
+========================================================================================================================
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
+from datetime import datetime, timedelta
+from typing import List
+
+from app.core.database import get_db, SessionLocal
+from app.api.deps import get_current_user, get_current_active_device
+from app.models import LogsPlant
+from app.models.device import Device
+from app.models.user import User
+from app.models.enums import DeviceStatus, LogPlantStatus
+from app.schemas.device import DeviceUpdate, DeviceResponse
+from app.infrastructure.mqtt_client import mqtt_manager
+
+from app.models.device_knowledge import DeviceKnowledge
+from utils.package_loader import PackageLoader
+from app.services.smart_engine.environmental import evaluate_environment
+from app.services.smart_engine.planner import calc_water_ml
+from app.services.weather_service import weather_service
+import asyncio
+from fastapi.responses import StreamingResponse
+import httpx
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+@router.get("/", response_model=List[DeviceResponse])
+def get_my_devices(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Lấy danh sách thiết bị của người dùng"""
+    return db.query(Device).filter(Device.id_user == current_user.id_user).all()
+
+
+async def wifi_setup_watchdog(id_device: str, id_user: int, timeout: int = 300):
+    import asyncio
+    from app.core.logger_config import setup_logger
+    from app.core.ws_manager import manager
+    logger = setup_logger(__name__)
+
+    logger.info(f"⏰ Kích hoạt Watchdog đếm ngược {timeout}s chờ Setup WiFi cho {id_device}...")
+    await asyncio.sleep(timeout)
+
+    db = SessionLocal()
+    try:
+        device = db.query(Device).filter(Device.id_device == id_device).first()
+        # Nếu sau 5 phút mà thiết bị vẫn nằm kẹt ở trạng thái WAITING_WIFI
+        if device and device.status == DeviceStatus.WAITING_WIFI:
+            logger.warning(f"⏰ Hết 5 phút! Thiết bị {id_device} cấu hình WiFi thất bại. Hủy liên kết.")
+            device.status = DeviceStatus.FACTORY
+            device.id_user = None
+            device.claim_expires_at = None
+            db.commit()
+
+            # Gửi lệnh reset xuống mạch phòng hờ
+            from app.infrastructure.mqtt_client import mqtt_manager
+            mqtt_manager.publish(f"iot/device/{id_device}/command", {"action": "reset_factory"})
+
+            # Bắn WebSocket để đá văng màn hình chờ WiFi của người dùng về trạng thái NO_DEVICE
+            await manager.send_personal_message({
+                "type": "INITIAL_SYNC",  # Mượn event này để ép Frontend gọi lại Dashboard
+                "message": "Hết thời gian 5 phút. Vui lòng thực hiện lại quy trình ghép nối."
+            }, id_user)
+    finally:
+        db.close()
+
+
+# SỬA HÀM CŨ: Thêm chữ 'async' và kích hoạt Watchdog
+@router.post("/claim")
+async def claim_device(id_device: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Bước 1: User nhập ID thiết bị để kết nối (Timeout 5 phút)"""
+    device = db.query(Device).filter(Device.id_device == id_device.strip()).first()
+
+    if not device:
+        raise HTTPException(status_code=404, detail="ID thiết bị không hợp lệ.")
+
+    now = datetime.now()
+
+    # 1. KIỂM TRA QUYỀN SỞ HỮU & CƯỚP QUYỀN (TAKOVEOVER)
+    if device.id_user:
+        if device.id_user != current_user.id_user:
+            is_abandoned = (device.status == DeviceStatus.WAITING_WIFI and
+                            device.claim_expires_at and
+                            now > device.claim_expires_at)
+            if not is_abandoned:
+                raise HTTPException(status_code=400,
+                                    detail="Thiết bị này đã có chủ hoặc đang được người khác cấu hình.")
+
+    # 2. CẤP QUYỀN VÀ BẬT ĐỒNG HỒ ĐẾM NGƯỢC
+    device.id_user = current_user.id_user
+    device.status = DeviceStatus.WAITING_WIFI
+    device.claim_expires_at = now + timedelta(minutes=5)
+
+    current_user.current_device_id = device.id_device
+    db.commit()
+
+    # 3. KÍCH HOẠT ĐỒNG HỒ CÁT CHẠY NGẦM BẢO VỆ 5 PHÚT
+    import asyncio
+    asyncio.create_task(wifi_setup_watchdog(device.id_device, current_user.id_user, 300))
+
+    return {
+        "status": "waiting_wifi",
+        "ap_name": f"ONION_SETUP_{id_device[-4:]}",
+        "expires_in": "5 phút",
+        "message": "Vui lòng kết nối điện thoại vào WiFi của mạch để cấu hình mạng."
+    }
+
+
+@router.patch("/{id_device}/complete-setup")
+def complete_setup(id_device: str, obj_in: DeviceUpdate, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    """Bước 3: Hoàn tất điền thông số (Gói cây, ngoài trời, v.v.)"""
+    device = db.query(Device).filter(Device.id_device == id_device, Device.id_user == current_user.id_user).first()
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    device.name_user_device = obj_in.name_user_device
+    device.id_package = obj_in.id_package
+    device.cycle_setting_time = obj_in.cycle_setting_time
+    device.is_outside = obj_in.is_outside
+    device.status = DeviceStatus.ACTIVE
+
+    # Tự động set đây là thiết bị đang sử dụng chính của User
+    current_user.current_device_id = device.id_device
+    mqtt_manager.publish(f"iot/device/{id_device}/command", {
+        "action": "set_cycle",
+        "value": obj_in.cycle_setting_time
+    })
+    db.commit()
+    return {"status": "success", "message": "Cấu hình thành công. Thiết bị đã sẵn sàng hoạt động!"}
+
+
+@router.post("/set-active-device/{id_device}")
+def set_active_device(id_device: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Chuyển đổi thiết bị đang xem trên màn hình chính"""
+    device = db.query(Device).filter(Device.id_device == id_device, Device.id_user == current_user.id_user).first()
+    if not device:
+        raise HTTPException(status_code=403, detail="Bạn không sở hữu thiết bị này")
+
+    current_user.current_device_id = id_device
+    db.commit()
+
+    setup_required = device.status == DeviceStatus.WAITING_CONFIG
+    return {
+        "status": "success",
+        "active_device": id_device,
+        "setup_required": setup_required,
+        "message": "Cần hoàn tất cấu hình" if setup_required else "Đã chọn thiết bị mặc định"
+    }
+
+
+@router.post("/refresh-data")
+async def manual_refresh(db: Session = Depends(get_db), active_device: Device = Depends(get_current_active_device)):
+    """Hành động tức thời: Tạo Log ngay lập tức & Ra lệnh mạch gửi dữ liệu"""
+    id_log = f"{active_device.id_device}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    # 1. TẠO LOG TRƯỚC ĐỂ KHÓA STATE HỆ THỐNG NGAY LẬP TỨC
+    new_log = LogsPlant(
+        id_log=id_log,
+        id_device=active_device.id_device,
+        trigger_source="manual",
+        diagnosis_status=LogPlantStatus.WAITING_TELEMETRY,
+        created_at=datetime.now()
+    )
+    db.add(new_log)
+    db.commit()
+
+    # 2. BẬT ĐỒNG HỒ CÁT BẢO VỆ 180s VÀ BÁO FRONTEND KHÓA UI QUA WEBSOCKET
+    import asyncio
+    from app.services.pipeline_service import cycle_watchdog
+    from app.core.ws_manager import manager
+
+    # Do hàm này đã là 'async def', việc gọi create_task giờ đây hoàn toàn an toàn
+    asyncio.create_task(cycle_watchdog(id_log, active_device.id_device, 180))
+
+    if active_device.id_user:
+        asyncio.create_task(manager.send_personal_message({
+            "type": "STATE_UPDATE",
+            "current_action_state": "SYSTEM_BUSY",
+            "busy_detail": "waiting_telemetry",
+            "is_locked": True
+        }, active_device.id_user))
+
+    # 3. GỬI LỆNH MQTT XUỐNG ESP32
+    from app.infrastructure.mqtt_client import mqtt_manager
+    mqtt_manager.publish(f"iot/device/{active_device.id_device}/command", {
+        "id_device": active_device.id_device,
+        "action": "capture",
+        "id_log": id_log,
+        "trigger_source": "manual"
+    })
+
+    return {"message": "Yêu cầu lấy dữ liệu đã gửi", "id_log": id_log}
+
+
+@router.get("/suggest-water")
+async def suggest_water(current_moisture: float, db: Session = Depends(get_db),
+                        active_device: Device = Depends(get_current_active_device)):
+    """Hỏi AI: Tưới bao nhiêu thì hợp lý? (Không lưu vào DB, chỉ dùng hàm nguyên tử tính nháp)"""
+    brain = db.query(DeviceKnowledge).filter_by(id_device=active_device.id_device).first()
+    cfg = PackageLoader.get_package_params(active_device.id_package)
+    weather_dict = await weather_service.fetch_openweather()
+
+    if weather_dict and active_device.is_outside:
+        mult, _ = evaluate_environment(
+            temp=weather_dict["temperature"], hum=weather_dict["humidity"], uv=weather_dict["uv_index"],
+            wind=weather_dict["wind_speed"], press=weather_dict["pressure"], rain_prob=weather_dict["rain_probability"],
+            ideal_temp_max=cfg.biological_profile.ideal_range["temperature"]["max"],
+            ideal_temp_min=cfg.biological_profile.ideal_range["temperature"]["min"],
+            ideal_hum_max=cfg.biological_profile.ideal_range["humidity"]["max"],
+            ideal_hum_min=cfg.biological_profile.ideal_range["humidity"]["min"],
+            ideal_uv_max=cfg.biological_profile.ideal_range["uv_index"]["max"],
+            ideal_wind_max=cfg.biological_profile.ideal_range["wind_speed"]["max"],
+            w_vpd=brain.weight_vpd, w_uv=brain.weight_uv, w_wind=brain.weight_wind,
+            vpd_h_slope=cfg.environmental_factors.vpd_high_slope, vpd_l_slope=cfg.environmental_factors.vpd_low_slope,
+            f_max=cfg.environmental_factors.factor_max_limit, f_min=cfg.environmental_factors.factor_min_limit,
+            uv_slope=cfg.environmental_factors.uv_slope, wind_slope=cfg.environmental_factors.wind_slope,
+            rain_min_prob=cfg.rain_strategy.min_prob, rain_reduction=cfg.rain_strategy.reduction_factor,
+            current_moisture=current_moisture,
+            crit_moisture=cfg.biological_profile.ideal_range["soil_moisture"]["critical"]
+        )
+    else:
+        mult = 1.0
+
+    cycle_hours = (active_device.cycle_setting_time or 60) / 60.0
+
+    suggested_ml = calc_water_ml(
+        current_m=current_moisture, r_base=brain.learned_R_base, w_factor=mult,
+        cycle_hours=cycle_hours,  # THÊM DÒNG NÀY
+        target_m=cfg.biological_profile.ideal_range["soil_moisture"]["target"],
+        max_m=cfg.biological_profile.ideal_range["soil_moisture"]["max"],
+        learned_E=brain.learned_E, safety_margin=cfg.pump_hardware.safety_margin,
+        min_ml=cfg.pump_hardware.min_ml, max_ml=cfg.pump_hardware.max_ml
+    )
+
+    return {
+        "current_moisture": current_moisture,
+        "suggested_ml": suggested_ml,
+        "environment_multiplier": mult,
+        "message": f"Dựa theo thời tiết và bài học hiện tại, AI khuyên bạn tưới {suggested_ml} ml."
+    }
+
+
+class ManualPumpRequest(BaseModel):
+    ml: int = Field(..., gt=0, description="Số ml nước muốn bơm thủ công")
+
+
+@router.post("/{id_device}/manual-pump")
+def manual_pump(id_device: str, payload: ManualPumpRequest, db: Session = Depends(get_db)):
+    """API Bơm cộng dồn cho luồng Manual (Người dùng điều khiển)"""
+
+    # SỬA LỖI Ở ĐÂY: Thêm bộ lọc bắt buộc trigger_source == "manual"
+    log = db.query(LogsPlant).filter(
+        LogsPlant.id_device == id_device,
+        LogsPlant.trigger_source == "manual"
+    ).order_by(desc(LogsPlant.created_at)).first()
+
+    if not log or log.diagnosis_status != LogPlantStatus.USER_MANUAL_CARE:
+        raise HTTPException(status_code=400,
+                            detail="Không có phiên thao tác thủ công nào đang mở. Hãy bấm 'Làm mới dữ liệu' trước.")
+
+    # Cộng dồn số nước và cập nhật vết log
+    log.water_amount = (log.water_amount or 0) + payload.ml
+    log.system_action_desc = f"Người dùng đã bơm tay tổng cộng {log.water_amount}ml."
+    db.commit()
+
+    # Bắn lệnh xuống rơ-le
+    mqtt_manager.publish(f"iot/device/{id_device}/command", {
+        "action": "relay_on",
+        "value": payload.ml,
+        "id_log": log.id_log,
+        "trigger_source": "manual"
+    })
+
+    return {"status": "success", "total_water": log.water_amount}
+
+
+@router.post("/{id_device}/manual-finish")
+def manual_finish(id_device: str, db: Session = Depends(get_db)):
+    """API Đóng luồng Manual, hoàn tất bản ghi"""
+
+    # SỬA LỖI Ở ĐÂY: Thêm bộ lọc bắt buộc trigger_source == "manual"
+    log = db.query(LogsPlant).filter(
+        LogsPlant.id_device == id_device,
+        LogsPlant.trigger_source == "manual"
+    ).order_by(desc(LogsPlant.created_at)).first()
+
+    if log and log.diagnosis_status == LogPlantStatus.USER_MANUAL_CARE:
+        log.diagnosis_status = LogPlantStatus.COMPLETED
+        db.commit()
+
+    return {"status": "success", "message": "Đã chốt sổ bản ghi thủ công."}
+
+@router.delete("/{id_device}")
+def delete_device(id_device: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Hủy liên kết thiết bị & Đưa về Factory"""
+    device = db.query(Device).filter(Device.id_device == id_device, Device.id_user == current_user.id_user).first()
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    mqtt_manager.publish(f"iot/device/{id_device}/command", {
+        "id_device": id_device,
+        "action": "reset_factory"
+    })
+
+    device.id_user = None
+    device.status = DeviceStatus.FACTORY
+    device.claim_expires_at = None
+    if current_user.current_device_id == id_device:
+        current_user.current_device_id = None
+    db.commit()
+    return {"message": "Đã xóa liên kết thiết bị"}
+
+class ServoMoveRequest(BaseModel):
+    direction: str = Field(..., description="Lệnh điều khiển: up, down, left, right, center")
+
+@router.post("/{id_device}/camera/move")
+def move_camera_servo(
+        id_device: str,
+        payload: ServoMoveRequest,
+        db: Session = Depends(get_db),
+        current_user: User = Depends(get_current_user)
+):
+    """API điều khiển Camera: Mỗi lần nhích 5 độ"""
+    # Lấy chính xác thiết bị người dùng đang bấm trong cài đặt
+    active_device = db.query(Device).filter(Device.id_device == id_device, Device.id_user == current_user.id_user).first()
+    if not active_device:
+        raise HTTPException(status_code=404, detail="Thiết bị không tồn tại")
+
+    pan = active_device.cam_pan_default if active_device.cam_pan_default is not None else 90
+    tilt = active_device.cam_tilt_default if active_device.cam_tilt_default is not None else 45
+
+    step = 5 # Giới hạn nhích 5 độ mỗi lần bấm
+
+    if payload.direction == "left" : pan = min(180, pan + step)
+    elif payload.direction == "right": pan = max(0, pan - step)
+    elif payload.direction == "up": tilt = max(0, tilt - step)
+    elif payload.direction == "down": tilt = min(180, tilt + step)
+    elif payload.direction == "center": pan = 90; tilt = 45
+
+    from app.infrastructure.mqtt_client import mqtt_manager
+    mqtt_manager.publish(f"iot/device/{active_device.id_device}/command", {
+        "action": "servo_move",
+        "pan": pan,
+        "tilt": tilt
+    })
+
+    active_device.cam_pan_default = pan
+    active_device.cam_tilt_default = tilt
+    db.commit()
+
+    return {"status": "success", "pan": pan, "tilt": tilt}
+
+
+device_frames = {}
+
+
+@router.post("/{id_device}/stream/frame")
+async def receive_stream_frame(id_device: str, frame: UploadFile = File(...)):
+    """API NÀY DÀNH CHO MẠCH ESP32-CAM: Liên tục bắn ảnh lên đây (Push)"""
+    device_frames[id_device] = await frame.read()
+    return {"status": "ok"}
+
+
+@router.get("/{id_device}/stream")
+async def view_camera_stream(id_device: str, request: Request, db: Session = Depends(get_db)):
+    """API NÀY DÀNH CHO ĐIỆN THOẠI: Lấy ảnh từ bộ đệm RAM để xem Video"""
+    from app.infrastructure.mqtt_client import mqtt_manager
+
+    # 1. ĐÁNH THỨC MẠCH: Ra lệnh cho mạch bắt đầu đẩy luồng Video lên
+    logger.info(f"🟢 Gửi lệnh PUSH STREAM cho thiết bị {id_device}")
+    mqtt_manager.publish(f"iot/device/{id_device}/command", {
+        "id_device": id_device,
+        "action": "stream_start"
+    })
+
+    async def frame_generator():
+        last_frame = None
+        try:
+            # Đợi mạch 2 giây để bắt đầu gửi frame đầu tiên lên
+            await asyncio.sleep(2.0)
+
+            while True:
+                # KIỂM TRA NGƯỜI DÙNG: Nếu điện thoại tắt màn hình hoặc chuyển tab -> Ngắt ngay!
+                if await request.is_disconnected():
+                    logger.info(f"🛑 Trình duyệt đã ngắt kết nối xem Stream - {id_device}")
+                    break
+
+                current_frame = device_frames.get(id_device)
+                if current_frame and current_frame != last_frame:
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n' + current_frame + b'\r\n')
+                    last_frame = current_frame
+
+                await asyncio.sleep(0.05)  # Điều tiết ~20 FPS tối đa
+        finally:
+            # 2. RU NGỦ MẠCH: Yêu cầu mạch lập tức ngắt mạng, hạ nhiệt độ
+            logger.info(f"😴 Yêu cầu TẮT PUSH STREAM cho thiết bị {id_device} để hạ nhiệt")
+            mqtt_manager.publish(f"iot/device/{id_device}/command", {
+                "id_device": id_device,
+                "action": "stream_stop"
+            })
+
+            # Dọn dẹp RAM
+            if id_device in device_frames:
+                del device_frames[id_device]
+
+    return StreamingResponse(
+        frame_generator(),
+        media_type="multipart/x-mixed-replace;boundary=frame"
+    )
+
+
+========================================================================================================================
+FILE: app\api\v1\diagnosis.py
+========================================================================================================================
+
+from datetime import datetime
+from typing import Optional, List
+
+from fastapi import APIRouter, Depends, HTTPException, Form, UploadFile, File
+from sqlalchemy.orm import Session
+from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from app.core.logger_config import setup_logger
+from app.infrastructure.storage import save_upload_file
+from app.models.plant_log import LogsPlant
+from app.models.device import Device
+from app.models.device_knowledge import DeviceKnowledge
+from app.models.enums import LogPlantStatus
+from app.services.diagnosis_service import diagnosis_service
+from app.services.pipeline_service import try_process_log
+from utils.package_loader import PackageLoader
+from app.infrastructure.mqtt_client import mqtt_manager
+
+# Import các hàm nguyên tử và thời tiết
+from app.services.smart_engine.environmental import evaluate_environment
+from app.services.smart_engine.planner import calc_water_ml
+from app.services.weather_service import weather_service
+
+from app.core.database import get_db
+
+
+router = APIRouter()
+
+logger = setup_logger(__name__)
+
+class DiagnosisAction(BaseModel):
+    id_log: str
+    action: str  # SKIP | MANUAL_CARE | SYSTEM_CARE
+    selected_symptoms: Optional[List[str]] = [] # THÊM DÒNG NÀY: Mảng chứa các ID triệu chứng user đã tick
+
+
+
+@router.post("/upload")
+async def receive_image_from_esp32cam(
+        id_device: str = Form(...),
+        id_log: str = Form(...),
+        image: UploadFile = File(...),
+        db: Session = Depends(get_db)
+):
+    """Firmware ESP32-CAM gửi ảnh chụp lên đây"""
+    logger.info("API Hit: /upload | Device: %s | Log ID: %s", id_device, id_log)
+
+    try:
+        # 1. Lưu ảnh vật lý
+        image_url = save_upload_file(image)
+        logger.debug("Image saved successfully at URL: %s", image_url)
+
+        # 2. Kiểm tra thiết bị
+        device = db.query(Device).filter(Device.id_device == id_device).first()
+        if not device:
+            logger.error("Upload rejected: Device %s not found.", id_device)
+            raise HTTPException(status_code=404, detail="Device not found")
+
+        if not device.id_package:
+            logger.error("Upload rejected: Device %s has no linked package.", id_device)
+            raise HTTPException(status_code=400, detail="Cần liên kết thiết bị với gói cây trồng trước.")
+
+        # 3. Logic Upsert (Cập nhật hoặc tạo mới)
+            # 3. Logic Upsert (Cập nhật hoặc tạo mới)
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+
+        if log:
+                logger.info("Merging image into existing log_id: %s (Telemetry arrived first)", id_log)
+                log.url_image = image_url
+                db.commit()
+                db.refresh(log)
+        else:
+            logger.info("Creating new log_id: %s from HTTP Image (Arrived before Telemetry)", id_log)
+            try:
+                log = LogsPlant(
+                    id_log=id_log,
+                    id_device=id_device,
+                    url_image=image_url,
+                    diagnosis_status=LogPlantStatus.WAITING_TELEMETRY,
+                    created_at=datetime.now()
+                )
+                db.add(log)
+                db.commit()
+                db.refresh(log)
+
+                # THÊM MỚI: Bật đồng hồ cát bảo vệ luồng 180 giây
+                import asyncio
+                from app.services.pipeline_service import cycle_watchdog
+                asyncio.create_task(cycle_watchdog(id_log, id_device, 180))
+
+            except IntegrityError:
+                    # Race Condition: Luồng MQTT (Data) đã kịp tạo bản ghi trong phần nghìn giây vừa qua!
+                    db.rollback()
+                    logger.info("Race condition detected! Recovering log_id: %s from DB to merge Image", id_log)
+                    log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+                    if log:
+                        log.url_image = image_url
+                        db.commit()
+                        db.refresh(log)
+
+        # 4. Đẩy qua trạm kiểm soát Pipeline (Để nó tự gọi AI và Orchestrator nếu đủ data)
+        logger.debug("Passing HTTP log %s to pipeline checkpoint", id_log)
+        await try_process_log(db, log, device)
+
+        return {"status": "success", "id_log": id_log}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Unexpected error during image upload API for device %s, log %s", id_device, id_log)
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Internal server error during upload process")
+
+@router.get("/checklist/{id_log}")
+def get_disease_checklist(id_log: str, db: Session = Depends(get_db)):
+    """Đọc file checklist.json trả về giao diện câu hỏi"""
+    log = db.query(LogsPlant).filter_by(id_log=id_log).first()
+    if not log or log.diagnosis_status != LogPlantStatus.USER_PENDING:
+        raise HTTPException(status_code=400, detail="Không có bệnh nào cần xác nhận.")
+
+    device = db.query(Device).filter_by(id_device=log.id_device).first()
+    checklist_cfg = PackageLoader.get_checklist(device.id_package)
+
+    specific_checklist = checklist_cfg.get(log.ai_detected)
+    if not specific_checklist:
+        raise HTTPException(status_code=404, detail="Không tìm thấy danh sách câu hỏi cho triệu chứng này.")
+
+    return {"data": specific_checklist}
+
+
+@router.post("/submit-action")
+async def submit_diagnosis_action(payload: DiagnosisAction, db: Session = Depends(get_db)):
+    """User bấm nút quyết định phản hồi khi có bệnh"""
+    log = db.query(LogsPlant).filter_by(id_log=payload.id_log).first()
+    if not log or log.diagnosis_status != LogPlantStatus.USER_PENDING:
+        raise HTTPException(status_code=400, detail="Mã Log không hợp lệ hoặc đã được xử lý.")
+
+    device = db.query(Device).filter_by(id_device=log.id_device).first()
+
+    if payload.action == "SKIP":
+        # Gọi Service xử lý bỏ qua
+        result = diagnosis_service.process_user_checklist(db, payload.id_log, [], "skip")
+
+    elif payload.action == "SYSTEM_CARE":
+        # THUẬT TOÁN TÍNH ĐIỂM: Gọi Service xử lý tính điểm và chăm sóc
+        result = diagnosis_service.process_user_checklist(db, payload.id_log, payload.selected_symptoms, "system_care")
+
+    elif payload.action == "MANUAL_CARE":
+        # Treo máy để user tự bơm thủ công
+        log.diagnosis_status = LogPlantStatus.USER_MANUAL_CARE
+        log.user_done = "Người dùng tự tay chăm sóc"
+        log.system_action_desc = "Đã chuyển sang chế độ thủ công. Treo hệ thống tự động ở chu kỳ này."
+        db.commit()
+        result = {"error": False, "message": log.system_action_desc}
+
+    # Báo lỗi về Frontend nếu tính điểm không đủ chuẩn để kết luận bệnh
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result.get("message"))
+
+    return {"status": "success", "message": result.get("message")}
+
+
+========================================================================================================================
+FILE: app\api\v1\lab.py
+========================================================================================================================
+
+import os
+import asyncio
+from datetime import datetime
+from fastapi import APIRouter, Depends, Form, UploadFile, File, HTTPException
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.models.device import Device
+from app.infrastructure.mqtt_client import mqtt_manager
+
+router = APIRouter()
+
+@router.post("/hardware-simulator")
+async def simulate_hardware_cycle(
+    id_device: str = Form(..., description="Mã thiết bị (VD: VA_ONION_01)"),
+    soil_moisture: float = Form(45.0, description="Giả lập độ ẩm đất từ ESP32-DEV (%)"),
+    image: UploadFile = File(..., description="Bức ảnh thực tế tải lên thay cho ESP32-CAM"),
+    db: Session = Depends(get_db)
+):
+    """
+    Giả lập 100% quá trình phần cứng gửi dữ liệu.
+    Dữ liệu sẽ đi qua toàn bộ Pipeline, AI Engine và Orchestrator.
+    """
+    device = db.query(Device).filter(Device.id_device == id_device).first()
+    if not device:
+        raise HTTPException(404, "Không tìm thấy thiết bị")
+
+    # 1. Tạo ID Log chuẩn như mạch thật
+    log_id = f"{id_device}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    # 2. GIẢ LẬP ESP32-DEV: Bắn dữ liệu độ ẩm lên Broker MQTT
+    # Điều này sẽ kích hoạt hàm save_telemetry trong mqtt_service.py y hệt như thật
+    mqtt_manager.publish(f"iot/device/{id_device}/telemetry", {
+        "id_device": id_device,
+        "id_log": log_id,
+        "soil_moisture": soil_moisture,
+        "trigger_source": "auto"
+    })
+
+    # Đợi 1.5 giây để giả lập độ trễ mạng thực tế giữa ESP-DEV và ESP-CAM
+    await asyncio.sleep(1.5)
+
+    # 3. GIẢ LẬP ESP32-CAM: Đẩy ảnh thẳng vào API Upload chính thức
+    from app.api.v1.diagnosis import receive_image_from_esp32cam
+    try:
+        # Hàm này sẽ gộp ảnh vào Log và gọi try_process_log (Trạm thu phí Pipeline)
+        await receive_image_from_esp32cam(id_device=id_device, id_log=log_id, image=image, db=db)
+    except Exception as e:
+        raise HTTPException(500, f"Lỗi khi xử lý ảnh qua pipeline thật: {str(e)}")
+
+    return {
+        "status": "success",
+        "message": "Phần cứng (ảo) đã gửi dữ liệu lên thành công! Hãy kiểm tra màn hình Frontend.",
+        "log_id": log_id
+    }
+
+
+========================================================================================================================
+FILE: app\api\v1\logs.py
+========================================================================================================================
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+from app.models.plant_log import LogsPlant
+from datetime import datetime, time
+
+router = APIRouter()
+
+
+@router.get("/{id_device}/logs")
+def get_plant_history(
+        id_device: str,
+        start_date: str = None,  # Định dạng YYYY-MM-DD
+        end_date: str = None,
+        db: Session = Depends(get_db)
+):
+    query = db.query(LogsPlant).filter(LogsPlant.id_device == id_device)
+
+    if start_date:
+        start_dt = datetime.combine(datetime.strptime(start_date, "%Y-%m-%d"), time.min)
+        query = query.filter(LogsPlant.created_at >= start_dt)
+    if end_date:
+        end_dt = datetime.combine(datetime.strptime(end_date, "%Y-%m-%d"), time.max)
+        query = query.filter(LogsPlant.created_at <= end_dt)
+
+    logs = query.order_by(LogsPlant.created_at.desc()).all()
+
+    result = []
+    for log in logs:
+        result.append({
+            "id_log": log.id_log,  # Đúng
+            "time": log.created_at,
+            # SỬA CÁC DÒNG DƯỚI ĐÂY ĐỂ KHỚP VỚI MODELS
+            "moisture_before": log.moisture_before,
+            "moisture_after": log.moisture_after,
+            "water_amount": log.water_amount,
+            "image": log.url_image,
+            "ai_detected": log.ai_detected,
+            "status": log.diagnosis_status,
+            "weather": {
+                "temp": log.weather.temperature if log.weather else None,
+                "hum": log.weather.humidity if log.weather else None
+            }
+        })
+    return result
+
+@router.delete("/history/device/{id_device}")
+def delete_device_history(
+    id_device: str,
+    db: Session = Depends(get_db)
+):
+    deleted_count = db.query(LogsPlant).filter(
+        LogsPlant.id_device == id_device
+    ).delete()
+
+    db.commit()
+
+    return {
+        "success": True,
+        "deleted": deleted_count
+    }
+
+
+========================================================================================================================
+FILE: app\api\v1\packages.py
+========================================================================================================================
+
+import os
+import shutil
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+from app.models.package import Package
+from typing import List
+
+from app.schemas.package import PackageResponse, PackageCreate
+
+router = APIRouter()
+
+# Đường dẫn thư mục chứa các gói
+PACKAGES_ROOT = "packages"
+
+
+@router.post("/", response_model=PackageResponse, status_code=status.HTTP_201_CREATED)
+def create_plant_package(
+        obj_in: PackageCreate,
+        db: Session = Depends(get_db)
+):
+    # 1. Kiểm tra ID gói đã tồn tại trong DB chưa
+    db_package = db.query(Package).filter(Package.id_package == obj_in.id_package).first()
+    if db_package:
+        raise HTTPException(status_code=400, detail="Mã gói này đã tồn tại")
+
+    # 2. Tạo bản ghi trong Database
+    new_package = Package(
+        id_package=obj_in.id_package.lower().strip(),
+        name_package=obj_in.name_package,
+        detail_package=obj_in.detail_package
+    )
+    db.add(new_package)
+
+    # 3. Tạo thư mục vật lý trên Server
+    package_path = os.path.join(PACKAGES_ROOT, new_package.id_package)
+    try:
+        if not os.path.exists(package_path):
+            os.makedirs(package_path)
+            # Tạo sẵn các file JSON trống để tránh lỗi hệ thống khi mạch chạy
+            for file_name in ["profile.json", "diseases.json", "checklist.json", "care_actions.json"]:
+                with open(os.path.join(package_path, file_name), 'w', encoding='utf-8') as f:
+                    f.write("{}")
+            print(f"📂 Created folder structure for: {new_package.id_package}")
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Không thể tạo thư mục gói: {str(e)}")
+
+    db.commit()
+    db.refresh(new_package)
+    return new_package
+
+
+
+
+@router.get("/", response_model=List[PackageResponse])
+def get_all_packages(db: Session = Depends(get_db)):
+    """Lấy danh sách gói để hiển thị ở Dropdown khi User setup thiết bị"""
+    return db.query(Package).all()
+
+
+# Endpoint để upload Model AI và các file JSON cấu hình cho gói
+@router.post("/{id_package}/upload-files")
+async def upload_package_files(
+        id_package: str,
+        profile: UploadFile = File(None),
+        checklist: UploadFile = File(None),
+        care: UploadFile = File(None),
+        model: UploadFile = File(None),
+        db: Session = Depends(get_db)
+):
+    # Kiểm tra gói có tồn tại không
+    package = db.query(Package).filter(Package.id_package == id_package).first()
+    if not package:
+        raise HTTPException(status_code=404, detail="Gói không tồn tại")
+
+    package_path = os.path.join(PACKAGES_ROOT, id_package)
+
+    # Lưu các file được gửi lên
+    files = {
+        "profile.json": profile,
+        "checklist.json": checklist,
+        "care_actions.json": care,
+        "model.pt": model
+    }
+
+    for filename, file_obj in files.items():
+        if file_obj:
+            file_path = os.path.join(package_path, filename)
+            with open(file_path, "wb") as buffer:
+                shutil.copyfileobj(file_obj.file, buffer)
+
+    return {"message": f"Đã cập nhật các file cho gói {id_package} thành công"}
+
+
+========================================================================================================================
+FILE: app\api\v1\weather.py
+========================================================================================================================
+
+from fastapi import APIRouter
+from app.services.weather_service import weather_service
+
+router = APIRouter()
+
+@router.get("/current")
+async def get_weather():
+    """Lấy thời tiết thực tế từ OpenWeather để hiện lên Dashboard"""
+    data = await weather_service.fetch_openweather()
+    return data
+
+
+========================================================================================================================
+FILE: app\core\config.py
+========================================================================================================================
+
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+
+class Settings(BaseSettings):
+    PROJECT_NAME: str
+    SECRET_KEY: str
+    ALGORITHM: str
+    ACCESS_TOKEN_EXPIRE_MINUTES: int
+
+    DATABASE_URL: str
+    BACKEND_URL: str
+
+    MQTT_BROKER: str
+    MQTT_PORT: int
+    MQTT_USER: str | None = None
+    MQTT_PASSWORD: str | None = None
+
+    BASE_PATH_PACKAGE: str
+
+    model_config = SettingsConfigDict(
+        env_file=BASE_DIR / ".env",
+        extra="ignore"
+    )
+
+
+settings = Settings()
+
+
+========================================================================================================================
+FILE: app\core\database.py
+========================================================================================================================
+
+# app/core/database.py
+from sqlalchemy import create_engine  # BỎ 'create_all' đi, chỉ để 'create_engine'
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker
+from app.core.config import settings # Đảm bảo dòng này có để lấy DATABASE_URL
+
+engine = create_engine(
+    settings.DATABASE_URL, connect_args={"check_same_thread": False}
+)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+========================================================================================================================
+FILE: app\core\logger_config.py
+========================================================================================================================
+
+import logging
+import sys
+
+
+def setup_logger(name: str) -> logging.Logger:
+    """
+    Hàm khởi tạo logger chuẩn cho toàn hệ thống.
+    Format: [Thời gian] [Tên Module] [Cấp độ] - Nội dung
+    """
+    logger = logging.getLogger(name)
+
+    # Tránh duplicate log nếu logger đã được setup
+    if not logger.handlers:
+        logger.setLevel(logging.DEBUG)  # Bật DEBUG để thấy rõ luồng chạy lúc phát triển
+
+        formatter = logging.Formatter(
+            fmt='%(asctime)s | %(name)-20s | %(levelname)-8s | %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        )
+
+        # Ghi ra Console
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(formatter)
+        logger.addHandler(console_handler)
+
+        # Ghi ra File (Tùy chọn, bạn có thể uncomment nếu cần lưu file)
+        # file_handler = logging.FileHandler('smart_garden.log', encoding='utf-8')
+        # file_handler.setFormatter(formatter)
+        # logger.addHandler(file_handler)
+
+    return logger
+
+
+========================================================================================================================
+FILE: app\core\package_config.py
+========================================================================================================================
+
+from pydantic import BaseModel
+from typing import Dict
+
+class BiologicalProfile(BaseModel):
+    ideal_range: Dict[str, Dict[str, float]]
+    base_weights: Dict[str, float]
+
+class EnvironmentalFactors(BaseModel):
+    vpd_high_slope: float
+    vpd_low_slope: float
+    uv_slope: float
+    wind_slope: float
+    pressure_slope: float
+    factor_max_limit: float
+    factor_min_limit: float
+
+class RainStrategy(BaseModel):
+    min_prob: float
+    reduction_factor: float
+    critical_moisture: float
+
+class StabilityAndLearning(BaseModel):
+    deadzone_threshold: float
+    interference_limit: float
+    learning_rate_alpha: float
+    max_delta_step_percent: float
+    outlier_threshold_percent: float
+    confidence_weights: Dict[str, float]
+
+class PumpHardware(BaseModel):
+    min_ml: int
+    max_ml: int
+    safety_margin: float
+
+class PlantPackageConfig(BaseModel):
+    biological_profile: BiologicalProfile
+    environmental_factors: EnvironmentalFactors
+    rain_strategy: RainStrategy
+    stability_and_learning: StabilityAndLearning
+    pump_hardware: PumpHardware
+
+
+========================================================================================================================
+FILE: app\core\security.py
+========================================================================================================================
+
+from datetime import datetime, timedelta
+from typing import Any, Union
+from jose import jwt
+from passlib.context import CryptContext
+from app.core.config import settings
+
+# Cấu hình mã hóa mật khẩu
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+def create_access_token(subject: Union[str, Any]) -> str:
+    """Tạo JWT Token"""
+    expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode = {"exp": expire, "sub": str(subject)}
+    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return encoded_jwt
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """Kiểm tra mật khẩu nhập vào với mật khẩu đã lưu"""
+    return pwd_context.verify(plain_password, hashed_password)
+
+def get_password_hash(password: str) -> str:
+    """Tạo mã hash từ mật khẩu thuần"""
+    return pwd_context.hash(password)
+
+
+========================================================================================================================
+FILE: app\core\ws_manager.py
+========================================================================================================================
+
+from typing import Dict, List
+from fastapi import WebSocket
+
+from app.models import User
+
+
+class ConnectionManager:
+    def __init__(self):
+        # Lưu trữ: { user_id: [danh_sách_websocket_đang_mở] }
+        self.active_connections: Dict[int, List[WebSocket]] = {}
+
+    async def connect(self, user_id: int, websocket: WebSocket):
+        if user_id not in self.active_connections:
+            self.active_connections[user_id] = []
+        self.active_connections[user_id].append(websocket)
+
+        # --- THÊM ĐOẠN NÀY ĐỂ ĐẨY TRẠNG THÁI TỨC THÌ ---
+        from app.core.database import SessionLocal
+        from app.models.device import Device
+
+        db = SessionLocal()
+        user = db.query(User).filter_by(id_user=user_id).first()
+        if user and user.current_device_id:
+            device = db.query(Device).filter_by(id_device=user.current_device_id).first()
+            if device:
+                await websocket.send_json({
+                    "type": "DEVICE_ONLINE" if device.is_online else "DEVICE_OFFLINE",
+                    "device_id": device.id_device
+                })
+        db.close()
+
+    def disconnect(self, user_id: int, websocket: WebSocket):
+        if user_id in self.active_connections:
+            self.active_connections[user_id].remove(websocket)
+            if not self.active_connections[user_id]:
+                del self.active_connections[user_id]
+
+    async def send_personal_message(self, message: dict, user_id: int):
+        """Gửi tin nhắn tới tất cả các tab/trình duyệt đang mở của 1 user"""
+        if user_id in self.active_connections:
+            for connection in self.active_connections[user_id]:
+                try:
+                    await connection.send_json(message)
+                except Exception:
+                    # Xử lý nếu kết nối bị đứt ngầm
+                    pass
+
+    async def broadcast(self, message: dict):
+        """Gửi tin nhắn tới TẤT CẢ các client đang mở (Dùng cho báo động LWT)"""
+        for user_id, connections in self.active_connections.items():
+            for connection in connections:
+                try:
+                    await connection.send_json(message)
+                except Exception:
+                    pass
+manager = ConnectionManager()
+
+
+========================================================================================================================
+FILE: app\infrastructure\__init__.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: app\infrastructure\ai_engine.py
+========================================================================================================================
+
+import os
+from typing import Optional, Dict
+import torch
+from ultralytics import YOLO
+
+from app.core.config import BASE_DIR
+from app.core.logger_config import setup_logger
+
+# Khởi tạo logger cho riêng module AIEngine
+logger = setup_logger(__name__)
+
+
+class AIEngine:
+    def __init__(self):
+        """
+        Khởi tạo AIEngine.
+        Biến self.models hoạt động như một bộ đệm (in-memory cache)
+        để lưu trữ các model đã được load, tránh việc phải load lại file .pt từ ổ cứng cho mỗi lần dự đoán.
+        """
+        self.models: Dict[str, YOLO] = {}
+
+        # Kiểm tra thiết bị có hỗ trợ GPU hay không
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        logger.info(f"AIEngine initialized. Computation device set to: {self.device.upper()}")
+
+    def _load_model(self, package_id: str) -> Optional[YOLO]:
+        # Nếu model đã được load vào RAM trước đó, sử dụng luôn để tiết kiệm thời gian
+        if package_id in self.models:
+            logger.debug(f"Using cached model: {package_id}")
+            return self.models[package_id]
+
+        # Đảm bảo lấy đường dẫn tuyệt đối từ thư mục gốc của Project
+        model_path = os.path.join(
+            BASE_DIR,
+            "packages",
+            package_id,
+            "model.pt"
+        )
+        logger.info(
+            f"Loading model | package_id={package_id} | path={model_path}"
+        )
+
+        if not os.path.exists(model_path):
+            logger.error(f"Model not found: {model_path}")
+            return None
+
+        try:
+            model = YOLO(model_path)
+
+            # Chuyển model lên GPU nếu có
+            if self.device == "cuda":
+                model.to("cuda")
+
+            logger.info(
+                f"Model loaded successfully | classes={model.names} | device={self.device.upper()}"
+            )
+            # Lưu model vào cache
+            self.models[package_id] = model
+            return model
+
+        except Exception:
+            logger.exception(
+                f"Failed to load model: {model_path}"
+            )
+            return None
+
+    def get_model_classes(self, package_id: str):
+        model = self._load_model(package_id)
+        return model.names if model else {}
+
+    def predict(
+            self,
+            package_id: str,
+            image_path: str,
+            confidence_threshold: float = 0.8
+    ):
+        logger.info(
+            f"Prediction started | package_id={package_id} | image={image_path}"
+        )
+
+        if not os.path.exists(image_path):
+            logger.error(f"Image not found: {image_path}")
+            return {
+                "diagnosis": "error",
+                "confidence": 0.0,
+                "detections": [],
+                "message": "Image not found",
+                "predicted_image_path": None
+            }
+
+        model = self._load_model(package_id)
+
+        if model is None:
+            return {
+                "diagnosis": "error",
+                "confidence": 0.0,
+                "detections": [],
+                "message": "Model not found",
+                "predicted_image_path": None
+            }
+
+        try:
+            # Thực hiện dự đoán với Ultralytics YOLO, ép chạy trên thiết bị đã xác định (GPU/CPU)
+            results = model.predict(
+                source=image_path,
+                conf=confidence_threshold,
+                save=False,  # Giữ False để ngăn YOLO tự tạo thư mục runs/detect
+                verbose=False,
+                device=self.device
+            )
+
+            result = results[0]
+            boxes = result.boxes
+
+            # --- VẼ VÀ LƯU ẢNH SONG SONG ---
+            # Tách tên file và phần mở rộng (VD: /data/uploads/image.jpg -> /data/uploads/image và .jpg)
+            base_name, ext = os.path.splitext(image_path)
+            # Tạo đường dẫn mới thêm chữ _predicted (VD: /data/uploads/image_predicted.jpg)
+            predicted_image_path = f"{base_name}_predicted{ext}"
+
+            # Lưu ảnh đã được vẽ bounding boxes
+            result.save(filename=predicted_image_path)
+            logger.info(f"Saved annotated image to: {predicted_image_path}")
+            # --------------------------------
+
+            logger.info(
+                f"Prediction completed | detections={len(boxes)} | device={self.device.upper()}"
+            )
+
+            # Trường hợp không phát hiện bệnh -> healthy
+            if len(boxes) == 0:
+                logger.info("No disease detected. Plant is healthy.")
+                return {
+                    "diagnosis": "healthy",
+                    "confidence": 1.0,
+                    "detections": [],
+                    "predicted_image_path": predicted_image_path
+                }
+
+            detections = []
+            best_confidence = 0.0
+            best_label = "healthy"
+
+            # Xử lý các khung nhận diện (Bounding Boxes)
+            for index, box in enumerate(boxes, start=1):
+                cls_id = int(box.cls[0])
+                confidence = float(box.conf[0])
+                class_name = model.names[cls_id]
+                bbox = [int(v) for v in box.xyxy[0].tolist()]
+
+                detections.append({
+                    "class_id": cls_id,
+                    "class_name": class_name,
+                    "confidence": round(confidence, 4),
+                    "bbox": bbox
+                })
+
+                logger.info(
+                    f"Detection #{index} | "
+                    f"class={class_name} | "
+                    f"confidence={confidence:.4f} | "
+                    f"bbox={bbox}"
+                )
+
+                # Tìm kết quả có độ tin cậy cao nhất để đưa ra chẩn đoán cuối cùng
+                if confidence > best_confidence:
+                    best_confidence = confidence
+                    best_label = class_name
+
+            logger.info(
+                f"Final diagnosis | "
+                f"label={best_label} | "
+                f"confidence={best_confidence:.4f}"
+            )
+
+            return {
+                "diagnosis": best_label,
+                "confidence": round(best_confidence, 4),
+                "detections": detections,
+                "predicted_image_path": predicted_image_path  # Trả về đường dẫn ảnh để API/DB có thể sử dụng
+            }
+
+        except Exception:
+            logger.exception(
+                f"Prediction failed | package_id={package_id} | image={image_path}"
+            )
+
+            return {
+                "diagnosis": "error",
+                "confidence": 0.0,
+                "detections": [],
+                "message": "Prediction failed",
+                "predicted_image_path": None
+            }
+
+
+# Khởi tạo instance dùng chung (Singleton Pattern)
+ai_engine = AIEngine()
+
+
+
+========================================================================================================================
+FILE: app\infrastructure\mqtt_client.py
+========================================================================================================================
+
+import paho.mqtt.client as mqtt
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+import json
+import asyncio
+
+from app.core.database import SessionLocal
+from app.core.logger_config import setup_logger
+from app.core.ws_manager import manager
+from app.models import Device
+from app.services.mqtt_service import save_telemetry, process_status_message, give_domain_to_device
+
+logger = setup_logger(__name__)
+
+class MQTTManager:
+    def __init__(self):
+        self.client = mqtt.Client(client_id="onion_backend_service")
+        self.client.on_connect = self.on_connect
+        self.client.on_message = self.on_message
+        self.is_connected = False
+        self.loop = None
+    def on_connect(self, client, userdata, flags, rc):
+        if rc == 0:
+            print("✅ MQTT Connected!")
+            self.is_connected = True
+            client.subscribe("iot/device/+/status")
+            client.subscribe("iot/device/+/telemetry")
+        else:
+            print(f"❌ MQTT Connection failed: {rc}")
+
+    def on_message(self, client, userdata, msg):
+        topic = msg.topic
+
+        try:
+            payload = msg.payload.decode("utf-8")
+            data = json.loads(payload)
+
+            id_device = data.get("id_device")
+            if not id_device:
+                if topic.startswith("iot/device/"):
+                    id_device = topic.split("/")[2]
+                else:
+                    return
+
+            # ==========================================================
+            # 1. XỬ LÝ CHUNG CHO TOPIC STATUS (LWT + IP + DOMAIN)
+            # ==========================================================
+            if topic.startswith("iot/device/") and topic.endswith("/status"):
+
+                # --- A. XỬ LÝ LWT ONLINE / OFFLINE ---
+                status_val = data.get("status")
+                if status_val in ("online", "offline"):
+                    db: Session = SessionLocal()
+                    try:
+                        device = db.query(Device).filter_by(id_device=id_device).first()
+                        if device:
+                            is_now_online = (status_val == "online")
+                            # Chỉ cập nhật và bắn WS khi trạng thái thực sự thay đổi
+                            if device.is_online != is_now_online:
+                                device.is_online = is_now_online
+                                db.commit()
+
+                                logger.info("[MQTT] %s -> %s", id_device, status_val.upper())
+
+                                ws_payload = {
+                                    "type": "DEVICE_ONLINE" if is_now_online else "DEVICE_OFFLINE",
+                                    "device_id": id_device,
+                                }
+
+                                # <--- THAY THẾ ĐOẠN GỌI WEBSOCKET CŨ BẰNG ĐOẠN NÀY --->
+                                if self.loop and self.loop.is_running():
+                                    asyncio.run_coroutine_threadsafe(
+                                        manager.broadcast(ws_payload),  # Đã truyền thẳng dict, không cần json.dumps
+                                        self.loop
+                                    )
+                                else:
+                                    # Backup an toàn nếu loop chưa sẵn sàng
+                                    asyncio.run(manager.broadcast(ws_payload))
+                    finally:
+                        db.close()
+
+                # --- B. XỬ LÝ YÊU CẦU DOMAIN ---
+                if data.get("url") == "?":
+                    asyncio.run(give_domain_to_device())
+                    logger.info("Domain Server đã được phát xuống: %s", settings.BACKEND_URL)
+
+                # --- C. CẬP NHẬT IP VÀ DỮ LIỆU STATUS KHÁC ---
+                asyncio.run(process_status_message(id_device, data))
+
+                # Đã xử lý xong toàn bộ topic status thì thoát
+                return
+
+            # ==========================================================
+            # 2. XỬ LÝ TOPIC TELEMETRY
+            # ==========================================================
+            if "telemetry" in topic:
+                asyncio.run(save_telemetry(data))
+                return
+
+        except Exception as e:
+            logger.exception("Lỗi trong MQTT on_message: %s", e)
+
+    def publish(self, topic, data):
+        if not self.is_connected: return False
+        return self.client.publish(topic, json.dumps(data), qos=1)
+
+    def start(self):
+        # <--- THÊM KHỐI TRY-EXCEPT NÀY ĐỂ BẮT VÀ LƯU LOOP CHÍNH --->
+        try:
+            self.loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.loop = None
+
+        self.client.connect(settings.MQTT_BROKER, settings.MQTT_PORT, 60)
+        self.client.loop_start()
+
+
+mqtt_manager = MQTTManager()
+
+
+========================================================================================================================
+FILE: app\infrastructure\storage.py
+========================================================================================================================
+
+import os
+import uuid
+from fastapi import UploadFile
+
+from app.core.config import settings
+
+UPLOAD_DIR = "data/uploads"
+# Bạn có thể thay đổi cái này thành biến môi trường sau
+BACKEND_URL = settings.BACKEND_URL
+def save_upload_file(file: UploadFile) -> str:
+    """Lưu file ảnh và trả về đường dẫn TUYỆT ĐỐI"""
+    if not os.path.exists(UPLOAD_DIR):
+        os.makedirs(UPLOAD_DIR)
+
+    file_extension = os.path.splitext(file.filename)[1]
+    unique_filename = f"{uuid.uuid4()}{file_extension}"
+    file_path = os.path.join(UPLOAD_DIR, unique_filename)
+
+    with open(file_path, "wb") as buffer:
+        buffer.write(file.file.read())
+
+    # TRẢ VỀ ĐƯỜNG DẪN FULL ĐỂ REACT RENDER LÀ ĂN NGAY
+    return f"{BACKEND_URL}/static/{unique_filename}"
+
+
+========================================================================================================================
+FILE: app\models\__init__.py
+========================================================================================================================
+
+from .user import User
+from .device import Device
+from .plant_log import LogsPlant
+from .package import Package
+from .weather import WeatherData
+
+
+========================================================================================================================
+FILE: app\models\device.py
+========================================================================================================================
+
+from sqlalchemy import Column, Integer, String, ForeignKey, Boolean , DateTime
+from app.core.database import Base
+from app.models.enums import DeviceStatus
+
+class Device(Base):
+    __tablename__ = "device"
+    id_device = Column(String, primary_key=True)
+    name_device = Column(String)
+    name_user_device = Column(String, nullable=True)
+    ip_main = Column(String, nullable=True)
+    ip_cam = Column(String, nullable=True)
+    id_user = Column(Integer, ForeignKey("user.id_user"), nullable=True)
+    id_package = Column(String, ForeignKey("package.id_package"), nullable=True)
+    cycle_setting_time = Column(Integer, default=60)
+    is_outside = Column(Boolean, default=True)
+
+    cam_pan_default = Column(Integer, default=90)
+    cam_tilt_default = Column(Integer, default=45)
+
+    status = Column(String, default=DeviceStatus.FACTORY)
+    is_online = Column(Boolean, default=False)
+    claim_expires_at = Column(DateTime, nullable=True) # 5 phút countdown
+
+
+
+
+========================================================================================================================
+FILE: app\models\device_knowledge.py
+========================================================================================================================
+
+from sqlalchemy import Column, String, Float, DateTime, ForeignKey, Integer
+from app.core.database import Base
+from datetime import datetime
+
+class DeviceKnowledge(Base):
+    __tablename__ = "device_knowledge"
+    id_device = Column(String, ForeignKey("device.id_device"), primary_key=True)
+    id_package = Column(String, ForeignKey("package.id_package"), nullable=True)
+
+    learned_E = Column(Float)
+    learned_R_base = Column(Float)
+
+    weight_vpd = Column(Float, default=0.5)
+    weight_uv = Column(Float, default=0.2)
+    weight_wind = Column(Float, default=0.3)
+
+    stability_confidence = Column(Float, default=0.1)
+    skip_count = Column(Integer, default=0)
+    last_disease_id = Column(String, nullable=True)
+
+    last_updated = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+========================================================================================================================
+FILE: app\models\enums.py
+========================================================================================================================
+
+import enum
+
+class DeviceStatus(str, enum.Enum):
+    FACTORY = "factory"
+    WAITING_WIFI = "waiting_wifi"
+    WAITING_CONFIG = "waiting_config"
+    ACTIVE = "active"
+
+class LogPlantStatus(str, enum.Enum):
+    WAITING_TELEMETRY = "waiting_telemetry"
+    WAITING_IMAGE = "waiting_image"
+    AI_PROCESSING = "ai_processing"
+    USER_PENDING = "user_pending"
+    USER_SKIP = "user_skip"
+    USER_MANUAL_CARE = "user_manual_care"
+    SYSTEM_CARE = "system_care"
+    USER_NO_RESPONSE = "user_no_response"
+    WAITING_POST_WATER = "waiting_post_water"
+    WAITING_MOISTURE_AFTER = "waiting_moisture_after"     # TÍN HIỆU MỚI: Bơm xong, đang chờ nước ngấm (Trích xuất dữ liệu)
+    EXTERNAL_INTERFERENCE = "external_interference"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+========================================================================================================================
+FILE: app\models\package.py
+========================================================================================================================
+
+from sqlalchemy import Column, String
+from app.core.database import Base
+
+class Package(Base):
+    __tablename__ = "package"
+    id_package = Column(String, primary_key=True)
+    name_package = Column(String, nullable=False)
+    detail_package = Column(String)
+
+
+========================================================================================================================
+FILE: app\models\plant_log.py
+========================================================================================================================
+
+from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey
+from sqlalchemy.orm import relationship
+from app.core.database import Base
+from datetime import datetime
+from app.models.enums import LogPlantStatus
+
+
+class LogsPlant(Base):
+    __tablename__ = "logs_plant"
+
+    id_log = Column(String, primary_key=True, index=True)
+    id_device = Column(String, ForeignKey("device.id_device"), nullable=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+    moisture_before = Column(Float, nullable=True)
+    moisture_after = Column(Float, nullable=True)
+    t1_duration = Column(Integer, nullable=True)
+
+    water_amount = Column(Float, default=0)
+    system_predicted_loss = Column(Float, nullable=True)
+    evaporation_loss_actual = Column(Float, nullable=True)
+    reliability_score = Column(Float, nullable=True)
+
+    # ==========================================
+    # THÊM MỚI PHA 1: LƯU VẾT ĐỂ TRUY VẾT NGƯỢC
+    # ==========================================
+    factor_vpd = Column(Float, nullable=True)
+    factor_uv = Column(Float, nullable=True)
+    factor_wind = Column(Float, nullable=True)
+
+    weight_vpd_used = Column(Float, nullable=True)
+    weight_uv_used = Column(Float, nullable=True)
+    weight_wind_used = Column(Float, nullable=True)
+    # ==========================================
+
+    url_image = Column(String, nullable=True)
+    ai_detected = Column(String, nullable=True)
+    diagnosis_status = Column(String, default=LogPlantStatus.WAITING_TELEMETRY)
+    trigger_source = Column(String, default="auto")  # auto/manual/post_irrigation
+
+    user_done = Column(String, nullable=True)  # Vết hành động user
+
+    system_action_desc = Column(String, nullable=True)
+    system_advice = Column(String, nullable=True)
+
+    id_weather_data = Column(Integer, ForeignKey("weather_data.id_weather_data"), nullable=True)
+    weather = relationship("WeatherData")
+    device = relationship("Device")
+
+
+========================================================================================================================
+FILE: app\models\user.py
+========================================================================================================================
+
+from sqlalchemy import Column, Integer, String, ForeignKey
+from app.core.database import Base
+
+class User(Base):
+    __tablename__ = "user"
+    id_user = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    phone_num = Column(String, unique=True, nullable=False)
+    password = Column(String, nullable=False) # Đã hash
+    role = Column(String, default="user")
+    current_device_id = Column(String, ForeignKey("device.id_device"), nullable=True)
+
+
+
+========================================================================================================================
+FILE: app\models\weather.py
+========================================================================================================================
+
+from sqlalchemy import Column, Integer, Float
+from app.core.database import Base
+
+
+class WeatherData(Base):
+    __tablename__ = "weather_data"
+
+    id_weather_data = Column(Integer, primary_key=True, autoincrement=True)
+
+    temperature = Column(Float)
+    humidity = Column(Float)
+    pressure = Column(Float)
+
+    wind_speed = Column(Float)
+    uv_index = Column(Float)
+
+    rainfall_1h = Column(Float)
+    rain_probability = Column(Float)
+
+
+========================================================================================================================
+FILE: app\schemas\__init__.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: app\schemas\device.py
+========================================================================================================================
+
+from pydantic import BaseModel, Field
+from typing import Optional
+
+# 1. Cấu trúc cơ bản
+class DeviceBase(BaseModel):
+    id_device: str = Field(..., description="ID định danh thiết bị từ nhà sản xuất")
+    name_device: str = Field(..., description="Tên gốc của thiết bị")
+    name_user_device: Optional[str] = Field(None, description="Tên thiết bị do người dùng đặt")
+    id_package: Optional[str] = Field(None, description="ID gói cây trồng đang áp dụng")
+    cycle_setting_time: Optional[int] = Field(60, description="Chu kỳ gửi dữ liệu (phút)")
+    is_outside: Optional[bool] = Field(True, description="Vị trí đặt: Ngoài trời (True) hoặc Trong nhà (False)")
+
+# 3. Cấu trúc khi Cập nhật thiết bị (Dùng cho PATCH - Tất cả đều Optional)
+class DeviceUpdate(BaseModel):
+    name_user_device: Optional[str] = None
+    id_package: Optional[str] = None
+    cycle_setting_time: Optional[int] = None
+    is_outside: Optional[bool] = None
+    cam_pan_default: Optional[int] = None
+    cam_tilt_default: Optional[int] = None
+
+# 4. Cấu trúc khi Trả về dữ liệu (Dùng cho Response - Phải có ID_DEVICE để pass Unit Test)
+class DeviceResponse(DeviceBase):
+    id_user: Optional[int] = None  # <--- SỬA DÒNG NÀY (Thêm Optional và = None)
+    ip_main: Optional[str] = None
+    ip_cam: Optional[str] = None
+    cam_pan_default: int = 90
+    cam_tilt_default: int = 45
+
+    class Config:
+        from_attributes = True # Quan trọng: Để Pydantic hiểu được object từ SQLAlchemy
+
+
+
+
+========================================================================================================================
+FILE: app\schemas\diagnosis.py
+========================================================================================================================
+
+from pydantic import BaseModel
+from typing import List, Optional
+
+
+class ChecklistSubmit(BaseModel):
+    id_log: int
+    selected_symptom_ids: List[str]
+    # TH3.1: Người dùng nhấn "Kiểm tra dựa trên checklist"
+
+
+class DiagnosisUpdate(BaseModel):
+    id_log: int
+    action: str  # "ignore", "apply_auto", "confirm_checklist"
+
+
+========================================================================================================================
+FILE: app\schemas\package.py
+========================================================================================================================
+
+from pydantic import BaseModel, Field
+from typing import Optional
+
+class PackageBase(BaseModel):
+    id_package: str = Field(..., description="Mã gói (ví dụ: onion, tomato)")
+    name_package: str = Field(..., description="Tên hiển thị (ví dụ: Hành Tây)")
+    detail_package: Optional[str] = Field(None, description="Mô tả chi tiết về gói")
+
+class PackageCreate(PackageBase):
+    pass
+
+class PackageResponse(PackageBase):
+    class Config:
+        from_attributes = True
+
+
+========================================================================================================================
+FILE: app\schemas\plant_log.py
+========================================================================================================================
+
+from pydantic import BaseModel
+from datetime import datetime
+from typing import Optional
+
+class PlantLogBase(BaseModel):
+    soil_moisture: float
+    water_amount: float
+    trigger_source: str = "auto"
+
+class PlantLogCreate(PlantLogBase):
+    id_device: str
+    id_weather_data: int
+
+class PlantLogResponse(PlantLogBase):
+    id_log: int
+    created_at: datetime
+    url_image: Optional[str]
+    ai_detected: Optional[str]
+    final_disease: Optional[str]
+    diagnosis_status: str
+
+    class Config:
+        from_attributes = True
+
+
+========================================================================================================================
+FILE: app\schemas\user.py
+========================================================================================================================
+
+from pydantic import BaseModel, Field
+
+class UserBase(BaseModel):
+    phone_num: str = Field(..., description="Số điện thoại là tài khoản")
+
+class UserCreate(UserBase):
+    password: str = Field(..., min_length=6)
+
+class UserLogin(UserBase):
+    password: str
+
+class UserResponse(UserBase):
+    id_user: int
+    role: str
+
+    class Config:
+        from_attributes = True
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+    role: str
+
+
+
+========================================================================================================================
+FILE: app\services\__init__.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: app\services\diagnosis_service.py
+========================================================================================================================
+
+from collections import defaultdict
+from sqlalchemy.orm import Session
+from app.models.plant_log import LogsPlant, LogPlantStatus
+from app.models.device import Device
+from app.models.device_knowledge import DeviceKnowledge
+from app.infrastructure.mqtt_client import mqtt_manager
+from utils.package_loader import PackageLoader
+from app.services.smart_engine.planner import calc_water_ml
+
+# THÊM BỘ GHI LOG
+from app.core.logger_config import setup_logger
+
+logger = setup_logger(__name__)
+
+
+class DiagnosisService:
+
+    def process_user_checklist(self, db: Session, id_log: str, selected_symptoms: list, user_action: str) -> dict:
+        logger.info(f"🧑‍⚕️ Bắt đầu xử lý chẩn đoán từ User cho Log {id_log} | Hành động: {user_action}")
+
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+        if not log or log.diagnosis_status != LogPlantStatus.USER_PENDING:
+            logger.error("❌ Log không hợp lệ hoặc đã qua trạng thái chờ.")
+            return {"error": True, "message": "Bản ghi không hợp lệ hoặc đã được xử lý."}
+
+        device = db.query(Device).filter(Device.id_device == log.id_device).first()
+        ai_class = log.ai_detected
+
+        if user_action == "skip":
+            logger.info("⏩ Người dùng chọn SKIP.")
+            self._handle_user_skip(db, log, device)
+            return {"error": False, "status": "skipped", "message": "Đã bỏ qua chẩn đoán. Hệ thống không can thiệp."}
+
+        logger.info(f"📊 Triệu chứng User tick: {selected_symptoms}")
+        final_disease_id = self._calculate_disease_score(device.id_package, ai_class, selected_symptoms)
+
+        if not final_disease_id:
+            logger.warning("⚠️ Không đủ điểm để kết luận bệnh. Ép về SKIP.")
+            log.diagnosis_status = LogPlantStatus.USER_SKIP
+            log.system_action_desc = "Các triệu chứng User chọn chưa đủ điểm để chốt bệnh cụ thể. Tự động bỏ qua."
+            db.commit()
+            return {"error": True, "message": "Chưa đủ triệu chứng để kết luận bệnh cụ thể."}
+
+        logger.info(f"✅ Đã chốt bệnh thành công: {final_disease_id.upper()}")
+        return self._apply_system_care(db, log, device, final_disease_id)
+
+    def _handle_user_skip(self, db: Session, log: LogsPlant, device: Device):
+        log.diagnosis_status = LogPlantStatus.USER_SKIP
+        brain = db.query(DeviceKnowledge).filter_by(id_device=device.id_device).first()
+        if brain:
+            brain.skip_count += 1
+        log.system_action_desc = "Người dùng đã bỏ qua cảnh báo bệnh."
+        db.commit()
+
+    def _calculate_disease_score(self, package_id: str, ai_class: str, selected_symptoms: list) -> str:
+        checklist_cfg = PackageLoader.get_checklist(package_id).get(ai_class, {})
+        diseases_cfg = PackageLoader.get_diseases(package_id) or {}
+
+        disease_scores = defaultdict(float)
+
+        for symptom in checklist_cfg.get("symptoms", []):
+            if symptom["id"] in selected_symptoms:
+                for disease_id, weight in symptom.get("disease_mapping", {}).items():
+                    disease_scores[disease_id] += weight
+
+        final_disease_id = None
+        max_score = 0.0
+
+        for d_id, score in disease_scores.items():
+            threshold = diseases_cfg.get(d_id, {}).get("threshold", 0.7)
+            logger.debug(f" - Bệnh {d_id}: Điểm = {score} (Ngưỡng = {threshold})")
+            if score >= threshold and score > max_score:
+                final_disease_id = d_id
+                max_score = score
+
+        return final_disease_id
+
+    def _apply_system_care(self, db: Session, log: LogsPlant, device: Device, disease_id: str) -> dict:
+        care_config = PackageLoader.get_care(device.id_package).get(disease_id, {})
+        diseases_cfg = PackageLoader.get_config(device.id_package, "diseases") or {}
+
+        multiplier = care_config.get("water_multiplier", 1.0)
+        logger.info(f"💊 Lấy phác đồ điều trị: Bơm nước x {multiplier}")
+
+        brain = db.query(DeviceKnowledge).filter_by(id_device=device.id_device).first()
+        cfg = PackageLoader.get_package_params(device.id_package)
+
+        cycle_hours = (device.cycle_setting_time or 60) / 60.0
+
+        # LẤY THỜI TIẾT TỪ DB ĐỂ TÍNH TOÁN CHÍNH XÁC NHƯ ORCHESTRATOR
+        from app.services.smart_engine.environmental import evaluate_environment
+        mult = 1.0
+        if log.weather and device.is_outside:
+            env_result = evaluate_environment(
+                temp=log.weather.temperature, hum=log.weather.humidity, uv=log.weather.uv_index,
+                wind=log.weather.wind_speed, press=log.weather.pressure, rain_prob=log.weather.rain_probability,
+                ideal_temp_max=cfg.biological_profile.ideal_range["temperature"]["max"],
+                ideal_temp_min=cfg.biological_profile.ideal_range["temperature"]["min"],
+                ideal_hum_max=cfg.biological_profile.ideal_range["humidity"]["max"],
+                ideal_hum_min=cfg.biological_profile.ideal_range["humidity"]["min"],
+                ideal_uv_max=cfg.biological_profile.ideal_range["uv_index"]["max"],
+                ideal_wind_max=cfg.biological_profile.ideal_range["wind_speed"]["max"],
+                w_vpd=brain.weight_vpd, w_uv=brain.weight_uv, w_wind=brain.weight_wind,
+                vpd_h_slope=cfg.environmental_factors.vpd_high_slope,
+                vpd_l_slope=cfg.environmental_factors.vpd_low_slope,
+                f_max=cfg.environmental_factors.factor_max_limit, f_min=cfg.environmental_factors.factor_min_limit,
+                uv_slope=cfg.environmental_factors.uv_slope, wind_slope=cfg.environmental_factors.wind_slope,
+                rain_min_prob=cfg.rain_strategy.min_prob, rain_reduction=cfg.rain_strategy.reduction_factor,
+                current_moisture=log.moisture_before,
+                crit_moisture=cfg.biological_profile.ideal_range["soil_moisture"]["critical"]
+            )
+            mult = env_result["final_multiplier"]
+            logger.info(f"🌤️ Hệ số thời tiết thực tế được áp dụng: {mult:.2f}x")
+
+        # Áp dụng Hệ số thời tiết (mult) vào hàm tính toán
+        base_ml = calc_water_ml(
+            current_m=log.moisture_before,
+            r_base=brain.learned_R_base,
+            w_factor=mult,
+            cycle_hours=cycle_hours,
+            target_m=cfg.biological_profile.ideal_range["soil_moisture"]["target"],
+            max_m=cfg.biological_profile.ideal_range["soil_moisture"]["max"],
+            learned_E=brain.learned_E,
+            safety_margin=cfg.pump_hardware.safety_margin,
+            min_ml=cfg.pump_hardware.min_ml,
+            max_ml=cfg.pump_hardware.max_ml
+        )
+
+        final_ml = int(base_ml * multiplier)
+        logger.info(f"🧮 Tính toán: Lượng nước cơ bản = {base_ml}ml -> Áp dụng bệnh lý = {final_ml}ml")
+
+        disease_name = diseases_cfg.get(disease_id, {}).get('name', disease_id)
+        action_text = care_config.get("system_action", "")
+
+        log.final_disease = disease_id
+        log.water_amount = final_ml
+        log.system_advice = " | ".join(care_config.get("system_cannot", []))
+
+        import asyncio
+        from app.core.ws_manager import manager
+
+        if final_ml > 0 and not care_config.get("block_auto_irrigation"):
+            logger.info(f"💦 Kích hoạt bơm {final_ml}ml xuống phần cứng.")
+            log.system_action_desc = f"[{disease_name}] {action_text} (Đã bơm {final_ml}ml)"
+            log.diagnosis_status = LogPlantStatus.WAITING_POST_WATER
+            mqtt_manager.publish(f"iot/device/{device.id_device}/command", {
+                "action": "relay_on",
+                "value": final_ml,
+                "id_log": log.id_log,
+                "trigger_source": log.trigger_source
+            })
+            new_state = "SYSTEM_BUSY"
+
+            # KÍCH HOẠT WATCHDOG CHỜ BƠM 3 PHÚT
+            if device.id_user:
+                try:
+                    loop = asyncio.get_running_loop()
+                    from app.services.smart_engine.orchestrator import wait_pump_timeout
+                    loop.create_task(wait_pump_timeout(log.id_log, device.id_user, 180))
+                except RuntimeError:
+                    pass
+        else:
+            reason = "Yêu cầu ngừng tưới" if care_config.get("block_auto_irrigation") else "Đất đã đủ ẩm"
+            logger.info(f"🚫 Không kích hoạt bơm. Lý do: {reason}. Chốt Log.")
+            log.system_action_desc = f"[{disease_name}] {action_text} (Không bơm vì: {reason})"
+            log.diagnosis_status = LogPlantStatus.COMPLETED
+            new_state = "IDLE"
+
+        db.commit()
+
+        if device.id_user:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(manager.send_personal_message({
+                    "type": "SYSTEM_CARE_APPLIED",
+                    "new_state": new_state,
+                    "message": f"Hệ thống đã ghi nhận bệnh '{disease_name}'.",
+                    "log_id": log.id_log
+                }, device.id_user))
+            except RuntimeError:
+                pass
+
+        return {
+            "error": False,
+            "status": "treated",
+            "disease_name": disease_name,
+            "system_action": log.system_action_desc,
+            "human_advice": log.system_advice
+        }
+    def get_checklist_for_log(self, db: Session, id_log: str) -> dict:
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+        if not log: return {"error": True, "message": "Bản ghi không tồn tại."}
+        if log.diagnosis_status != LogPlantStatus.USER_PENDING:
+            return {"error": True, "message": "Bản ghi này không ở trạng thái chờ xác nhận."}
+
+        device = db.query(Device).filter(Device.id_device == log.id_device).first()
+        checklist_cfg = PackageLoader.get_checklist(device.id_package)
+        ai_class = log.ai_detected
+        specific_checklist = checklist_cfg.get(ai_class)
+
+        if not specific_checklist:
+            return {"error": True, "message": f"Không có checklist cho triệu chứng {ai_class}."}
+
+        return {
+            "error": False,
+            "data": {
+                "title": specific_checklist.get("title", "Vui lòng chọn các triệu chứng bạn thấy:"),
+                "ai_detected": ai_class,
+                "symptoms": [{"id": s["id"], "label": s["label"]} for s in specific_checklist.get("symptoms", [])]
+            }
+        }
+
+
+diagnosis_service = DiagnosisService()
+
+
+========================================================================================================================
+FILE: app\services\mqtt_service.py
+========================================================================================================================
+
+from datetime import datetime
+from sqlalchemy.exc import IntegrityError
+
+from app.core.config import settings
+from app.core.database import SessionLocal
+from app.core.logger_config import setup_logger
+from app.core.ws_manager import manager
+from app.models.device import Device
+from app.models.plant_log import LogsPlant
+from app.models.enums import DeviceStatus, LogPlantStatus
+from app.services.pipeline_service import try_process_log
+from app.services.weather_service import weather_service
+logger = setup_logger(__name__)
+
+async def give_domain_to_device():
+    domain = settings.BACKEND_URL.replace(
+        "https://", ""
+    ).replace(
+        "http://", ""
+    )
+
+    print(f"📡 Publish Domain: {domain}")
+    from app.infrastructure.mqtt_client import mqtt_manager
+
+    mqtt_manager.publish(
+        "iot/device/lab",
+        {
+            "action": "update_server",
+            "host": domain
+        }
+    )
+
+
+async def process_status_message(id_device: str, payload: dict):
+    """Xử lý bản tin status (online/setup)"""
+    logger.info("Processing MQTT status message for device: %s", id_device)
+
+    db = SessionLocal()
+    try:
+        ip_main = payload.get("ip_main")
+        ip_cam = payload.get("ip_cam")
+
+        device = db.query(Device).filter(Device.id_device == id_device).first()
+        if not device:
+            return
+
+        # 1. CẬP NHẬT TRẠNG THÁI MẠNG CHUNG
+        device.ip_main = ip_main
+        device.ip_cam = ip_cam
+        device.is_online = True
+
+        now = datetime.now()
+
+        # 2. XỬ LÝ THEO TRẠNG THÁI CỦA THIẾT BỊ
+        if device.status == DeviceStatus.WAITING_WIFI:
+
+            # Kịch bản 2A: Lên mạng KỊP thời gian 5 phút
+            if device.claim_expires_at and now <= device.claim_expires_at:
+                # KIỂM TRA KHẮT KHE: Bắt buộc phải có IP CAM thật thì mới tính là Setup thành công
+                if ip_main and ip_cam and ip_main != "0.0.0.0" and ip_cam != "0.0.0.0":
+                    logger.info(f"✅ Device {id_device} fully connected with both IPs (Main: {ip_main}, Cam: {ip_cam}).")
+                    device.status = DeviceStatus.WAITING_CONFIG
+                    db.commit()
+
+                    if device.id_user:
+                        notification = {
+                            "type": "SETUP_WIFI_SUCCESS",
+                            "id_device": id_device,
+                            "message": "Thiết bị đã kết nối mạng! Hãy hoàn tất thông tin cây trồng."
+                        }
+                        await manager.send_personal_message(notification, device.id_user)
+                else:
+                    # Nếu DEV lên mạng nhưng CAM chưa lên, chỉ lưu IP vào DB và đợi tiếp
+                    logger.info(f"⏳ Device {id_device} online but waiting for ESP-CAM IP (Current CAM IP: {ip_cam})...")
+                    db.commit()
+
+            # Kịch bản 2B: Lên mạng TRỄ (Quá 5 phút)
+            else:
+                logger.warning(f"Device {id_device} connected TOO LATE. Forcing factory reset.")
+                from app.infrastructure.mqtt_client import mqtt_manager
+                mqtt_manager.publish(f"iot/device/{id_device}/command", {"action": "reset_factory"})
+
+                device.status = DeviceStatus.FACTORY
+                device.id_user = None
+                device.claim_expires_at = None
+                device.ip_main = None
+                device.ip_cam = None
+                device.is_online = False
+                db.commit()
+
+        elif device.status == DeviceStatus.FACTORY:
+            # Kịch bản 3: Ghost Device -> Reset
+            logger.warning(f"👻 Ghost Device {id_device} is online. Forcing factory reset.")
+            from app.infrastructure.mqtt_client import mqtt_manager
+            mqtt_manager.publish(f"iot/device/{id_device}/command", {"action": "reset_factory"})
+
+            device.ip_main = None
+            device.ip_cam = None
+            device.is_online = False
+            db.commit()
+        else:
+            db.commit()
+
+    except Exception as e:
+        logger.exception("Error processing status message for device: %s", id_device)
+        db.rollback()
+    finally:
+        db.close()
+
+
+async def save_telemetry(data: dict):
+    """Xử lý gói tin Dữ liệu Môi trường (Telemetry)"""
+    logger.info("Processing incoming telemetry data.")
+
+    db = SessionLocal()
+    try:
+        id_device = data.get("id_device")
+        id_log = data.get("id_log")
+        trigger = data.get("trigger_source", "auto")
+        trigger_learning = data.get("trigger_learning", "")
+
+        device = db.query(Device).filter(Device.id_device == id_device).first()
+
+        if not device or device.status in [DeviceStatus.FACTORY, DeviceStatus.WAITING_WIFI,
+                                           DeviceStatus.WAITING_CONFIG]:
+            logger.warning("Telemetry ignored: Device %s is not active yet.", id_device)
+            return
+
+        soil_moisture = data.get("soil_moisture")
+
+        # 1. Lấy dữ liệu thời tiết
+        cycle_time = device.cycle_setting_time if device.cycle_setting_time else 60
+        id_weather_data = await weather_service.get_or_create_weather_record(db, cycle_minutes=cycle_time)
+
+        # 2. XỬ LÝ UPSERT BẢN GHI
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+
+        if log:
+            logger.info("Merging telemetry into existing log_id: %s", id_log)
+            if trigger_learning not in ["post_irrigation", "pump_finished"]:
+                log.moisture_before = soil_moisture
+            log.trigger_source = trigger
+            log.id_weather_data = id_weather_data
+            db.commit()
+            db.refresh(log)
+        else:
+            logger.info("Creating new log_id: %s from telemetry data", id_log)
+            try:
+                log = LogsPlant(
+                    id_log=id_log,
+                    id_device=id_device,
+                    moisture_before=soil_moisture,
+                    trigger_source=trigger,
+                    id_weather_data=id_weather_data,
+                    diagnosis_status=LogPlantStatus.WAITING_IMAGE,
+                    created_at=datetime.now()
+                )
+                db.add(log)
+                db.commit()
+                db.refresh(log)
+
+                # THÊM MỚI: Bật đồng hồ cát bảo vệ luồng 180 giây
+                import asyncio
+                from app.services.pipeline_service import cycle_watchdog
+                asyncio.create_task(cycle_watchdog(id_log, id_device, 10))
+
+            except IntegrityError:
+                db.rollback()
+                log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+                if log:
+                    if trigger_learning not in ["post_irrigation", "pump_finished"]:
+                        log.moisture_before = soil_moisture
+                    log.trigger_source = trigger
+                    log.id_weather_data = id_weather_data
+                    db.commit()
+                    db.refresh(log)
+
+        # ĐẢM BẢO LOG ĐÃ TỒN TẠI TRƯỚC KHI TRUY CẬP THUỘC TÍNH
+        if not log:
+            logger.error("Log %s could not be created or retrieved. Aborting.", id_log)
+            return
+
+        # 3. BẮN WEBSOCKET REALTIME NẾU LÀ MANUAL
+        if log.trigger_source == "manual":
+            from app.core.ws_manager import manager
+            import asyncio
+            ws_payload = {
+                "type": "MANUAL_DATA_UPDATE",
+                "log_id": id_log,
+                "moisture": soil_moisture,
+                "timestamp": datetime.now().isoformat()
+            }
+            from app.infrastructure.mqtt_client import mqtt_manager
+            if mqtt_manager.loop and mqtt_manager.loop.is_running():
+                asyncio.run_coroutine_threadsafe(manager.broadcast(ws_payload), mqtt_manager.loop)
+
+        # 4. ĐIỀU HƯỚNG XỬ LÝ
+        if trigger_learning == "pump_finished":
+
+            # NẾU LÀ THỦ CÔNG: Bơm xong là cập nhật luôn độ ẩm lên UI (Không chuyển state)
+            if log.trigger_source == "manual":
+                log.moisture_after = soil_moisture
+                db.commit()
+                # Bắn WebSocket để thanh tiến trình độ ẩm trên điện thoại nhảy lên
+                import asyncio
+                from app.core.ws_manager import manager
+                if device.id_user:
+                    try:
+                        loop = asyncio.get_running_loop()
+                        loop.create_task(manager.send_personal_message({
+                            "type": "MANUAL_DATA_UPDATE",
+                            "log_id": id_log,
+                            "moisture_after": soil_moisture
+                        }, device.id_user))
+                    except RuntimeError:
+                        pass
+                return
+
+            # NẾU LÀ TỰ ĐỘNG: Khóa máy chờ quá trình dò đỉnh ngấm nước
+            log.diagnosis_status = LogPlantStatus.WAITING_MOISTURE_AFTER
+            db.commit()
+            from app.services.smart_engine.orchestrator import wait_moisture_timeout
+            import asyncio
+            if device.id_user:
+                asyncio.create_task(wait_moisture_timeout(log.id_log, device.id_user, timeout_seconds=300))
+            return
+
+        elif trigger_learning == "post_irrigation":
+            # NẾU LÀ THỦ CÔNG: Chỉ lưu độ ẩm sau khi bơm, tuyệt đối không gọi học máy
+            if log.trigger_source == "manual":
+                log.moisture_after = soil_moisture
+                db.commit()
+                # Bắn websocket để Frontend cập nhật số liệu lập tức
+                import asyncio
+                from app.core.ws_manager import manager
+                if device.id_user:
+                    asyncio.create_task(manager.send_personal_message({
+                        "type": "MANUAL_DATA_UPDATE",
+                        "log_id": id_log,
+                        "moisture_after": soil_moisture
+                    }, device.id_user))
+                return
+
+            # NẾU LÀ AUTO: Gọi Orchestrator để học máy (Tiến hóa hệ số ngấm E)
+            from app.services.smart_engine.orchestrator import smart_orchestrator
+            await smart_orchestrator.process_telemetry(db, data, log)
+
+        else:
+            await try_process_log(db, log, device, trigger_learning)
+
+    except Exception as e:
+        db.rollback()
+        logger.exception("CRITICAL ERROR in save_telemetry: %s", data)
+    finally:
+        db.close()
+
+
+========================================================================================================================
+FILE: app\services\pipeline_service.py
+========================================================================================================================
+
+import os
+import asyncio
+from sqlalchemy.orm import Session
+from app.core.logger_config import setup_logger
+from app.models.plant_log import LogsPlant, LogPlantStatus
+from app.models.device import Device
+from app.infrastructure.ai_engine import AIEngine
+from app.core.database import SessionLocal
+
+logger = setup_logger(__name__)
+ai_engine = AIEngine()
+
+
+async def cycle_watchdog(id_log: str, id_device: str, timeout: int = 180):
+    """Watchdog độc lập: Đếm ngược thời gian, nếu log bị kẹt quá thời gian -> Xóa sổ"""
+    logger.info(f"⏰ Kích hoạt Watchdog bảo vệ chu kỳ {timeout}s cho Log {id_log}...")
+    await asyncio.sleep(timeout)
+
+    db = SessionLocal()
+    try:
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == id_log).first()
+        if not log: return
+
+        stuck_states = [
+            LogPlantStatus.WAITING_TELEMETRY,
+            LogPlantStatus.WAITING_IMAGE,
+            LogPlantStatus.AI_PROCESSING
+        ]
+
+        if log.diagnosis_status in stuck_states:
+            logger.warning(f"⏰ Watchdog: Log {id_log} bị kẹt ở {log.diagnosis_status} quá {timeout}s -> ÉP VỀ FAILED.")
+            log.diagnosis_status = LogPlantStatus.FAILED
+            log.system_action_desc = "Lỗi: Quá thời gian chờ dữ liệu (Thiết bị mất mạng hoặc không gửi đủ Ảnh/Độ ẩm)."
+            db.commit()
+
+            # Giải phóng UI cho người dùng
+            device = db.query(Device).filter(Device.id_device == id_device).first()
+            if device and device.id_user:
+                from app.core.ws_manager import manager
+                await manager.send_personal_message({
+                    "type": "CYCLE_TIMEOUT",
+                    "new_state": "IDLE",
+                    "message": "Quá thời gian thu thập. Mạch không gửi đủ dữ liệu, đã hủy lệnh.",
+                    "log_id": id_log
+                }, device.id_user)
+    finally:
+        db.close()
+
+
+async def try_process_log(db: Session, log: LogsPlant, device: Device, trigger_learning: str = ""):
+    logger.debug(f"🔍 Kiểm tra Trạm thu phí Pipeline cho Log: {log.id_log}")
+
+    # 1. KẾT HỢP DỮ LIỆU CHẶT CHẼ: Phải có đủ Ảnh VÀ Độ ẩm mới đi tiếp
+    if log.url_image is None or log.moisture_before is None:
+        logger.info(
+            f"⏳ Log {log.id_log} CHƯA ĐỦ dữ liệu (Ảnh: {bool(log.url_image)}, Ẩm: {bool(log.moisture_before)}). Nằm chờ...")
+        return
+
+    # 2. KHÓA TRẠNG THÁI: Tránh gọi AI 2 lần nếu MQTT và HTTP vô tình tới sát nút nhau
+    if log.diagnosis_status not in [LogPlantStatus.WAITING_IMAGE, LogPlantStatus.WAITING_TELEMETRY]:
+        logger.debug(f"⏭️ Log {log.id_log} đã đi qua Pipeline (Đang ở {log.diagnosis_status}). Bỏ qua.")
+        return
+
+    try:
+        # Chuyển ngay sang AI_PROCESSING để chốt cửa
+        log.diagnosis_status = LogPlantStatus.AI_PROCESSING
+        db.commit()
+        logger.info(f"🚀 Đã nhận ĐỦ 2 dữ liệu! Bắt đầu chẩn đoán AI cho Log {log.id_log}")
+
+        filename = log.url_image.split("/")[-1]
+        local_image_path = os.path.join("data", "uploads", filename)
+
+        prediction_data = ai_engine.predict(device.id_package, local_image_path)
+        final_diagnosis = prediction_data.get("diagnosis", "error")
+
+        log.ai_detected = final_diagnosis
+        db.commit()
+
+        # Sang Nhạc trưởng Orchestrator để quyết định có bơm hay không
+        from app.services.smart_engine.orchestrator import smart_orchestrator
+        from app.infrastructure.mqtt_client import mqtt_manager
+
+        payload = {
+            "trigger_source": log.trigger_source,
+            "id_device": log.id_device,
+            "id_log": log.id_log,
+            "trigger_learning": trigger_learning
+        }
+
+        command = await smart_orchestrator.process_telemetry(db, payload, log)
+
+        if command:
+            mqtt_manager.publish(f"iot/device/{log.id_device}/command", command)
+
+        # BẮN SỰ KIỆN QUA WEBSOCKET ĐỂ FRONTEND UPDATE NGAY LẬP TỨC
+        from app.core.ws_manager import manager
+        if device.id_user:
+            if log.diagnosis_status == LogPlantStatus.USER_PENDING:
+                new_state = "USER_PENDING"
+            elif log.diagnosis_status in [LogPlantStatus.WAITING_POST_WATER, LogPlantStatus.WAITING_MOISTURE_AFTER]:
+                new_state = "SYSTEM_BUSY"
+            else:
+                new_state = "IDLE"
+
+            await manager.send_personal_message({
+                "type": "AI_DIAGNOSIS_COMPLETED",
+                "new_state": new_state,
+                "message": f"AI đã chẩn đoán: {final_diagnosis.upper()}",
+                "log_id": log.id_log
+            }, device.id_user)
+
+    except Exception as e:
+        db.rollback()
+        logger.exception(f"💥 LỖI PIPELINE NGHIÊM TRỌNG tại Log {log.id_log}:")
+        try:
+            log.diagnosis_status = LogPlantStatus.FAILED
+            log.system_action_desc = "Lỗi xử lý AI hoặc hệ thống kịch bản."
+            db.commit()
+        except Exception:
+            pass
+
+
+========================================================================================================================
+FILE: app\services\weather_service.py
+========================================================================================================================
+
+import httpx
+import math
+from sqlalchemy.orm import Session
+
+from app.models.weather import WeatherData
+
+
+class WeatherService:
+    async def fetch_openweather(
+            self,
+            lat: float = 21.0285,
+            lon: float = 105.8542,
+            cycle_minutes: int = 60 # THÊM THAM SỐ CHU KỲ
+    ) -> dict | None:
+
+        # Quy đổi số phút thành số giờ cần lấy dự báo (Làm tròn lên)
+        forecast_hours = max(1, math.ceil(cycle_minutes / 60.0))
+
+        # Sử dụng &hourly thay vì &current
+        url = (
+            "https://api.open-meteo.com/v1/forecast"
+            f"?latitude={lat}"
+            f"&longitude={lon}"
+            "&hourly="
+            "temperature_2m,"
+            "relative_humidity_2m,"
+            "surface_pressure,"
+            "wind_speed_10m,"
+            "precipitation,"
+            "uv_index,"
+            "precipitation_probability"
+            f"&forecast_hours={forecast_hours}"
+        )
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(url, timeout=10.0)
+
+            response.raise_for_status()
+
+            data = response.json()
+            hourly = data.get("hourly", {})
+
+            if not hourly:
+                return None
+
+            # Lấy mảng dữ liệu (mỗi phần tử là 1 giờ)
+            temp_list = hourly.get("temperature_2m", [0.0])
+            hum_list = hourly.get("relative_humidity_2m", [0.0])
+            press_list = hourly.get("surface_pressure", [1013.0])
+            wind_list = hourly.get("wind_speed_10m", [0.0])
+            uv_list = hourly.get("uv_index", [0.0])
+            precip_list = hourly.get("precipitation", [0.0])
+            rain_prob_list = hourly.get("precipitation_probability", [0])
+
+            n_hours = len(temp_list)
+            if n_hours == 0: n_hours = 1
+
+            # Tính toán nội suy (Aggregation) cho toàn bộ chu kỳ
+            avg_temp = sum(temp_list) / n_hours
+            avg_hum = sum(hum_list) / n_hours
+            avg_press = sum(press_list) / n_hours
+            avg_wind = sum(wind_list) / n_hours
+            avg_uv = sum(uv_list) / n_hours
+
+            total_rainfall = sum(precip_list)
+            max_rain_prob = max(rain_prob_list) if rain_prob_list else 0
+
+            return {
+                "temperature": round(avg_temp, 2),
+                "humidity": round(avg_hum, 2),
+                "pressure": round(avg_press, 2),
+                "wind_speed": round(avg_wind, 2),
+                "uv_index": round(avg_uv, 2),
+                "rainfall_1h": round(total_rainfall, 2), # Giữ tên biến cũ cho tương thích DB
+                "rain_probability": float(max_rain_prob)
+            }
+
+        except Exception as e:
+            print(f"❌ Weather API Error: {e}")
+            return None
+
+    async def get_or_create_weather_record(
+        self,
+        db: Session,
+        cycle_minutes: int = 60 # THÊM THAM SỐ CHU KỲ
+    ) -> int | None:
+        weather_dict = await self.fetch_openweather(cycle_minutes=cycle_minutes)
+        if weather_dict is None:
+            return None
+        try:
+            new_weather = WeatherData(**weather_dict)
+            db.add(new_weather)
+            db.commit()
+            db.refresh(new_weather)
+            return new_weather.id_weather_data
+        except Exception as e:
+            db.rollback()
+            print(f"❌ DB Error saving weather: {e}")
+            return None
+
+weather_service = WeatherService()
+
+
+========================================================================================================================
+FILE: app\services\smart_engine\__init__.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: app\services\smart_engine\environmental.py
+========================================================================================================================
+
+import math
+from app.core.logger_config import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def calculate_vpd(temp: float, humidity: float) -> float:
+    """Tính toán Áp suất Thiếu hụt Hơi nước (VPD) - Mức độ khô hanh của không khí"""
+    if temp is None or humidity is None:
+        return 1.0
+    es = 0.6108 * math.exp((17.27 * temp) / (temp + 237.3))
+    return es * (1.0 - (humidity / 100.0))
+
+
+def calculate_stress_multiplier(
+        current_weather_value: float,
+        safe_threshold: float,
+        increase_rate: float,
+        max_multiplier_cap: float
+) -> float:
+    """Tính hệ số nhân lượng nước khi thời tiết vượt ngưỡng (Dùng cho Nắng UV, Gió)"""
+    if current_weather_value > safe_threshold:
+        calculated_multiplier = 1.0 + increase_rate * (current_weather_value - safe_threshold)
+        return min(calculated_multiplier, max_multiplier_cap)
+    return 1.0
+
+
+def calculate_rain_risk(rain_prob: float, humidity: float, pressure: float) -> float:
+    """Tính điểm rủi ro mưa (0.0 -> 1.0) kết hợp từ Xác suất API, Độ ẩm vườn và Áp suất"""
+    h_risk = max((humidity - 70.0) / 30.0, 0.0)
+    p_risk = min(max(1005.0 - (pressure or 1005.0), 0.0) / 15.0, 1.0)
+    prob_risk = (rain_prob or 0.0) / 100.0
+    return min((prob_risk * 0.6) + (h_risk * 0.2) + (p_risk * 0.2), 1.0)
+
+
+def evaluate_environment(
+        temp: float, hum: float, uv: float, wind: float, press: float, rain_prob: float,
+        ideal_temp_max: float, ideal_temp_min: float, ideal_hum_max: float, ideal_hum_min: float,
+        ideal_uv_max: float, ideal_wind_max: float,
+        w_vpd: float, w_uv: float, w_wind: float,
+        vpd_h_slope: float, vpd_l_slope: float, f_max: float, f_min: float,
+        uv_slope: float, wind_slope: float,
+        rain_min_prob: float, rain_reduction: float, current_moisture: float, crit_moisture: float
+) -> dict:
+    """Hàm Nhạc trưởng của Environmental. Trả về DICTIONARY chứa chi tiết Hệ số và Các Factor"""
+
+    # 1. KIỂM TRA SINH TỒN (Khô hạn khẩn cấp)
+    if current_moisture <= crit_moisture:
+        logger.warning(f"KHẨN CẤP: Đất khô {current_moisture}% <= {crit_moisture}%. Bỏ qua nguy cơ mưa.")
+        return {
+            "final_multiplier": 1.0,
+            "should_water": True,
+            "factors": {"vpd": 1.0, "uv": 1.0, "wind": 1.0}
+        }
+
+    # 2. TÍNH NHU CẦU BỐC HƠI THEO "ĐIỂM VÀNG" VPD
+    current_vpd = calculate_vpd(temp, hum)
+    target_temp = (ideal_temp_max + ideal_temp_min) / 2.0
+    target_hum = (ideal_hum_max + ideal_hum_min) / 2.0
+    target_vpd = calculate_vpd(target_temp, target_hum)
+
+    vpd_multiplier = 1.0
+    if current_vpd > target_vpd:
+        vpd_multiplier = min(1.0 + vpd_h_slope * (current_vpd - target_vpd), f_max)
+    elif current_vpd < target_vpd:
+        vpd_multiplier = max(1.0 - vpd_l_slope * (target_vpd - current_vpd), f_min)
+
+    # 3. TÍNH NHU CẦU KHÁT NƯỚC DO NẮNG VÀ GIÓ
+    uv_multiplier = calculate_stress_multiplier(uv, ideal_uv_max, uv_slope, f_max)
+    wind_multiplier = calculate_stress_multiplier(wind, ideal_wind_max, wind_slope, f_max)
+
+    total_demand_multiplier = 1.0 + (
+            (vpd_multiplier - 1.0) * w_vpd +
+            (uv_multiplier - 1.0) * w_uv +
+            (wind_multiplier - 1.0) * w_wind
+    )
+
+    # 4. TÍNH CHỈ SỐ KÌM HÃM NẾU SẮP MƯA
+    rain_risk_score = calculate_rain_risk(rain_prob, hum, press)
+
+    if (rain_risk_score * 100.0) >= rain_min_prob:
+        logger.info(f"Hoãn tưới. Rủi ro mưa cao: {rain_risk_score * 100:.1f}%")
+        return {
+            "final_multiplier": rain_reduction,
+            "should_water": False,
+            "factors": {"vpd": 1.0, "uv": 1.0, "wind": 1.0}
+        }
+
+    # 5. CHỐT HỆ SỐ CUỐI CÙNG
+    rain_suppression = 1.0 - (rain_risk_score * 0.5)
+    final_multiplier = total_demand_multiplier * rain_suppression
+    final_multiplier = max(0.1, min(final_multiplier, 2.0))
+
+    # TRẢ VỀ DICT ĐỂ LƯU VÀO DATABASE
+    return {
+        "final_multiplier": round(final_multiplier, 3),
+        "should_water": True,
+        "factors": {
+            "vpd": round(vpd_multiplier, 3),
+            "uv": round(uv_multiplier, 3),
+            "wind": round(wind_multiplier, 3)
+        }
+    }
+
+
+========================================================================================================================
+FILE: app\services\smart_engine\learning.py
+========================================================================================================================
+
+from app.core.logger_config import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def evolve_value(
+        old_val: float, measured_val: float, conf_score: float,
+        alpha: float, max_delta_pct: float, outlier_pct: float
+) -> float:
+    """Cập nhật giá trị học máy (Dùng cho E và R_base)"""
+    if old_val <= 0:
+        return measured_val
+
+    diff_pct = (abs(measured_val - old_val) / old_val) * 100.0
+    if diff_pct > outlier_pct:
+        logger.warning(f"HỌC BỊ TỪ CHỐI: Lệch {diff_pct:.1f}% vượt ngưỡng {outlier_pct}%. Giữ nguyên: {old_val}")
+        return old_val
+
+    delta = measured_val - old_val
+    max_step = old_val * (max_delta_pct / 100.0)
+
+    if abs(delta) > max_step:
+        delta = max_step if delta > 0 else -max_step
+
+    active_alpha = alpha * conf_score
+    new_val = old_val + (active_alpha * delta)
+
+    return round(new_val, 3)
+
+
+def evolve_weather_weights(
+        brain: object, actual_loss: float, predicted_loss: float,
+        prev_factors: dict, alpha: float
+):
+    """
+    TRUY VẾT NGƯỢC (BACKPROPAGATION): Phân bổ trách nhiệm cho từng Trọng số Thời tiết.
+    Thằng nào hoạt động mạnh nhất hôm qua -> Phải chịu trách nhiệm cao nhất cho sai số hôm nay.
+    """
+    if predicted_loss <= 0 or brain.learned_R_base <= 0:
+        return
+
+    # Tính độ lệch hệ số nhân (Lẽ ra phải dùng hệ số nào vs Đã dùng hệ số nào)
+    target_multiplier = actual_loss / brain.learned_R_base
+    actual_multiplier = predicted_loss / brain.learned_R_base
+    delta_m = target_multiplier - actual_multiplier
+
+    # Nếu sai số quá nhỏ (< 5%), coi như là nhiễu tự nhiên, bỏ qua không phạt
+    if abs(delta_m) < 0.05:
+        return
+
+        # Tìm "Thủ phạm" dựa trên mức độ hoạt động (Càng xa 1.0 càng hoạt động mạnh)
+    act_vpd = abs(prev_factors["vpd"] - 1.0)
+    act_uv = abs(prev_factors["uv"] - 1.0)
+    act_wind = abs(prev_factors["wind"] - 1.0)
+    total_activity = act_vpd + act_uv + act_wind
+
+    if total_activity == 0:
+        return
+
+    # Cập nhật trọng số theo tỷ lệ trách nhiệm (Khóa trong khoảng 0.1 -> 1.0)
+    brain.weight_vpd = max(0.1, min(1.0, brain.weight_vpd + (alpha * delta_m * (act_vpd / total_activity))))
+    brain.weight_uv = max(0.1, min(1.0, brain.weight_uv + (alpha * delta_m * (act_uv / total_activity))))
+    brain.weight_wind = max(0.1, min(1.0, brain.weight_wind + (alpha * delta_m * (act_wind / total_activity))))
+
+    logger.info(
+        f"🧠 Truy vết Trọng số: Lỗi Delta={delta_m:+.2f} | Mới: VPD={brain.weight_vpd:.2f}, UV={brain.weight_uv:.2f}, Wind={brain.weight_wind:.2f}")
+
+
+========================================================================================================================
+FILE: app\services\smart_engine\orchestrator.py
+========================================================================================================================
+
+import asyncio
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+
+from app.core.database import SessionLocal
+from app.core.logger_config import setup_logger
+from app.models.plant_log import LogsPlant
+from app.models.device import Device
+from app.models.device_knowledge import DeviceKnowledge
+from app.models.weather import WeatherData
+from app.models.enums import LogPlantStatus
+from utils.package_loader import PackageLoader
+from app.core.package_config import PlantPackageConfig
+from app.infrastructure.mqtt_client import mqtt_manager
+
+from .environmental import evaluate_environment
+from .stability import is_in_deadzone, detect_interference, calc_confidence
+from .learning import evolve_value, evolve_weather_weights
+from .planner import calc_water_ml
+
+logger = setup_logger(__name__)
+
+
+async def wait_user_response(log_id: str, id_device: str, timeout_seconds: int = 300):
+    logger.info(f"⏳ Bắt đầu đếm ngược {timeout_seconds}s chờ User phản hồi bệnh cho Log {log_id}...")
+    await asyncio.sleep(timeout_seconds)
+
+    db = SessionLocal()
+    try:
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == log_id).first()
+        # Nếu hết 5 phút mà Log vẫn kẹt ở USER_PENDING
+        if log and log.diagnosis_status == LogPlantStatus.USER_PENDING:
+            logger.warning(f"⏰ Hết 5 phút! User không phản hồi Log {log_id}. Tự động SKIP.")
+
+            # 1. Đổi trạng thái thành USER_SKIP
+            log.diagnosis_status = LogPlantStatus.USER_SKIP
+            log.user_done = "Quá 5p không phản hồi"
+            log.system_action_desc = "Người dùng không xác nhận bệnh trong 5 phút. Tự động bỏ qua (Skip)."
+            db.commit()
+
+            # 2. Bắn WebSocket ép Frontend gỡ màn hình khóa "Đang bận"
+            device = db.query(Device).filter(Device.id_device == id_device).first()
+            if device and device.id_user:
+                from app.core.ws_manager import manager
+                await manager.send_personal_message({
+                    "type": "STATE_UPDATE",
+                    "current_action_state": "IDLE",
+                    "is_locked": False,
+                    "message": "Đã quá 5 phút. Hệ thống tự động bỏ qua chẩn đoán bệnh."
+                }, device.id_user)
+    except Exception as e:
+        logger.exception(f"❌ Lỗi trong Background Task wait_user_response: {e}")
+    finally:
+        db.close()
+
+
+async def wait_moisture_timeout(log_id: str, id_user: int, timeout_seconds: int = 300):
+    """
+    Đếm ngược chờ thiết bị đo độ ẩm sau khi bơm.
+    Nếu hết thời gian mà mạch không gửi tín hiệu post_irrigation, đánh dấu FAILED.
+    """
+    logger.info(f"⏳ Kích hoạt đếm ngược {timeout_seconds}s chờ nước ngấm cho Log {log_id}...")
+    await asyncio.sleep(timeout_seconds)
+
+    db = SessionLocal()
+    try:
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == log_id).first()
+
+        # Nếu sau khi ngủ dậy, status vẫn kẹt ở trạng thái đo độ ẩm
+        if log and log.diagnosis_status == LogPlantStatus.WAITING_MOISTURE_AFTER:
+            logger.warning(f"⏰ Hết thời gian! Thiết bị mất kết nối khi đo độ ẩm cho Log {log_id}. Chuyển sang FAILED.")
+
+            log.diagnosis_status = LogPlantStatus.FAILED
+            log.system_action_desc = (
+                                                 log.system_action_desc or "") + " | LỖI: Mất tín hiệu mạng từ thiết bị sau khi bơm."
+            db.commit()
+
+            # Bắn WebSocket để Frontend ngay lập tức gỡ bỏ vòng quay Loading (Trả quyền điều khiển)
+            from app.core.ws_manager import manager
+            if id_user:
+                await manager.send_personal_message({
+                    "type": "CYCLE_TIMEOUT",
+                    "new_state": "IDLE",
+                    "message": "Thiết bị mất phản hồi sau khi tưới. Đã hủy bỏ chu kỳ hiện tại.",
+                    "log_id": log_id
+                }, id_user)
+
+    except Exception as e:
+        logger.exception(f"❌ Lỗi trong Background Task wait_moisture_timeout: {e}")
+    finally:
+        db.close()
+
+
+async def wait_pump_timeout(log_id: str, id_user: int, timeout_seconds: int = 180):
+    """Đếm ngược chờ máy bơm hoàn thành. Nếu quá 3 phút mạch không báo tắt bơm -> Lỗi phần cứng"""
+    logger.info(f"⏳ Kích hoạt đếm ngược {timeout_seconds}s chờ tắt bơm cho Log {log_id}...")
+    await asyncio.sleep(timeout_seconds)
+
+    db = SessionLocal()
+    try:
+        log = db.query(LogsPlant).filter(LogsPlant.id_log == log_id).first()
+        # Nếu vẫn kẹt ở WAITING_POST_WATER
+        if log and log.diagnosis_status == LogPlantStatus.WAITING_POST_WATER:
+            logger.warning(f"⏰ Hết thời gian chờ bơm! Log {log_id} bị kẹt. Đánh rớt thành FAILED.")
+            log.diagnosis_status = LogPlantStatus.FAILED
+            log.system_action_desc = (
+                                                 log.system_action_desc or "") + " | LỖI PHẦN CỨNG: Không tưới được, vui lòng kiểm tra máy bơm."
+            db.commit()
+
+            from app.core.ws_manager import manager
+            if id_user:
+                await manager.send_personal_message({
+                    "type": "CYCLE_TIMEOUT",
+                    "new_state": "IDLE",
+                    "message": "Lỗi phần cứng: Máy bơm không phản hồi, đã hủy bỏ.",
+                    "log_id": log_id
+                }, id_user)
+    except Exception as e:
+        logger.exception(f"❌ Lỗi trong Background Task wait_pump_timeout: {e}")
+    finally:
+        db.close()
+class SmartOrchestrator:
+
+    def _get_or_init_brain(self, db: Session, device: Device) -> DeviceKnowledge:
+        brain = db.query(DeviceKnowledge).filter_by(id_device=device.id_device).first()
+        if not brain:
+            brain = DeviceKnowledge(
+                id_device=device.id_device, id_package=device.id_package,
+                learned_E=20.0, learned_R_base=0.5, stability_confidence=0.1
+            )
+            db.add(brain)
+            db.commit()
+            db.refresh(brain)
+        return brain
+
+    def _get_prev_log(self, db: Session, device_id: str, current_log_id: str) -> LogsPlant:
+        return db.query(LogsPlant).filter(
+            LogsPlant.id_device == device_id,
+            LogsPlant.id_log != current_log_id,
+            LogsPlant.diagnosis_status.in_([LogPlantStatus.COMPLETED, LogPlantStatus.WAITING_POST_WATER])
+        ).order_by(desc(LogsPlant.created_at)).first()
+
+    def _handle_learning_absorption_phase(self, log: LogsPlant, payload: dict, brain: DeviceKnowledge,
+                                          cfg: PlantPackageConfig):
+        if log.ai_detected and log.ai_detected != "healthy":
+            logger.info("🚫 Bỏ qua học Hệ số ngấm (E) vì cây đang mắc bệnh.")
+            log.diagnosis_status = LogPlantStatus.COMPLETED
+            return
+
+        log.moisture_after = payload.get("soil_moisture")
+        log.diagnosis_status = LogPlantStatus.COMPLETED
+
+        if not is_in_deadzone(log.moisture_after, log.moisture_before, cfg.stability_and_learning.deadzone_threshold):
+            actual_gain = log.moisture_after - log.moisture_before
+            if actual_gain > 1.0 and log.water_amount > 0:
+                measured_E = log.water_amount / actual_gain
+                conf = calc_confidence(
+                    actual=measured_E, predicted=0.0, learned=brain.learned_E,
+                    w_hist=cfg.stability_and_learning.confidence_weights["history_consistency"],
+                    w_sens=cfg.stability_and_learning.confidence_weights["sensor_stability"],
+                    w_weath=0.0, is_evaporation=False
+                )
+                brain.learned_E = evolve_value(
+                    old_val=brain.learned_E, measured_val=measured_E, conf_score=conf,
+                    alpha=cfg.stability_and_learning.learning_rate_alpha,
+                    max_delta_pct=cfg.stability_and_learning.max_delta_step_percent,
+                    outlier_pct=cfg.stability_and_learning.outlier_threshold_percent
+                )
+                log.reliability_score = conf
+                logger.info(f"🧠 Đã tiến hóa [E] thành {brain.learned_E:.2f}")
+
+    def _handle_learning_evaporation_phase(self, db: Session, log: LogsPlant, device: Device, weather: WeatherData,
+                                           payload: dict, brain: DeviceKnowledge, cfg: PlantPackageConfig):
+        log.moisture_before = payload.get("soil_moisture", log.moisture_before)
+        prev_log = self._get_prev_log(db, device.id_device, log.id_log)
+
+        if prev_log:
+            if prev_log.ai_detected and prev_log.ai_detected != "healthy":
+                logger.info("🚫 Bỏ qua học Hệ số bốc hơi (R_base) vì chu kỳ trước cây mắc bệnh.")
+                return
+
+            # ==========================================
+            # TRẠM 1: KIỂM DUYỆT THỜI GIAN (TIME TTL)
+            # ==========================================
+            cycle_hours = (device.cycle_setting_time or 60) / 60.0
+            time_diff_hours = (log.created_at - prev_log.created_at).total_seconds() / 3600.0
+
+            if time_diff_hours <= 0: return
+
+            if time_diff_hours > (1.5 * cycle_hours):
+                logger.warning(
+                    f"🚫 [GATEKEEPER] CẤM HỌC TẬP: Chu kỳ bị gián đoạn ({time_diff_hours:.1f}h > {1.5 * cycle_hours:.1f}h). Mất tín hiệu thời tiết thực.")
+                return
+
+            # ==========================================
+            # TRẠM 2: KIỂM DUYỆT UY TÍN API (API ACCURACY)
+            # ==========================================
+            if weather and prev_log.weather:
+                temp_diff = abs(weather.temperature - prev_log.weather.temperature)
+                hum_diff = abs(weather.humidity - prev_log.weather.humidity)
+
+                if temp_diff > 5.0 or hum_diff > 20.0:
+                    logger.warning(
+                        f"🚫 [GATEKEEPER] CẤM HỌC TẬP: API Dự báo lừa đảo! (Nhiệt lệch {temp_diff:.1f}°C, Ẩm lệch {hum_diff:.1f}%).")
+                    return
+
+            last_peak = prev_log.moisture_after if prev_log.moisture_after else prev_log.moisture_before
+
+            # ==========================================
+            # TRẠM 3: KIỂM DUYỆT NHIỄU VẬT LÝ
+            # ==========================================
+            is_interference = detect_interference(
+                current_m=log.moisture_before, prev_m=last_peak,
+                pump_ml=prev_log.water_amount, limit=cfg.stability_and_learning.interference_limit
+            )
+
+            if is_interference:
+                prev_log.diagnosis_status = LogPlantStatus.EXTERNAL_INTERFERENCE
+                logger.warning("🚫 [GATEKEEPER] CẤM HỌC TẬP: Phát hiện nhiễu ngoại cảnh (Có mưa rào / Tưới tay).")
+                return
+
+            # NẾU QUA ĐƯỢC 3 TRẠM -> TIẾN HÀNH HỌC TẬP
+            if not is_in_deadzone(log.moisture_before, last_peak, cfg.stability_and_learning.deadzone_threshold):
+                actual_loss_total = last_peak - log.moisture_before
+                if actual_loss_total > 0:
+
+                    # Quy đổi Lượng mất (%) -> Vận tốc mất (%/giờ)
+                    actual_velocity = actual_loss_total / time_diff_hours
+                    predicted_velocity = (prev_log.system_predicted_loss or 0.0) / cycle_hours
+
+                    # 1. HỌC TRỌNG SỐ THỜI TIẾT TỪ VẬN TỐC (BACKPROPAGATION)
+                    if prev_log.factor_vpd is not None:
+                        prev_factors = {"vpd": prev_log.factor_vpd, "uv": prev_log.factor_uv,
+                                        "wind": prev_log.factor_wind}
+                        evolve_weather_weights(
+                            brain=brain, actual_loss=actual_velocity, predicted_loss=predicted_velocity,
+                            prev_factors=prev_factors, alpha=cfg.stability_and_learning.learning_rate_alpha
+                        )
+
+                    # 2. HỌC HỆ SỐ R_BASE TỪ VẬN TỐC
+                    weather_mult_used = predicted_velocity / brain.learned_R_base if brain.learned_R_base > 0 else 1.0
+                    measured_R = (actual_velocity / weather_mult_used) if weather_mult_used > 0 else actual_velocity
+
+                    conf = calc_confidence(
+                        actual=actual_velocity, predicted=predicted_velocity, learned=brain.learned_R_base,
+                        w_hist=cfg.stability_and_learning.confidence_weights["history_consistency"],
+                        w_sens=cfg.stability_and_learning.confidence_weights["sensor_stability"],
+                        w_weath=cfg.stability_and_learning.confidence_weights["weather_alignment"],
+                        is_evaporation=True
+                    )
+                    brain.learned_R_base = evolve_value(
+                        old_val=brain.learned_R_base, measured_val=measured_R, conf_score=conf,
+                        alpha=cfg.stability_and_learning.learning_rate_alpha,
+                        max_delta_pct=cfg.stability_and_learning.max_delta_step_percent,
+                        outlier_pct=cfg.stability_and_learning.outlier_threshold_percent
+                    )
+                    log.evaporation_loss_actual = actual_loss_total  # Lưu tổng số mất để ra DB dễ nhìn
+                    logger.info(f"🧠 Đã tiến hóa [R_base] thành {brain.learned_R_base:.2f} %/h")
+
+    def _handle_biological_protection_phase(self, log: LogsPlant, id_device: str) -> bool:
+        if log.trigger_source == "manual":
+            return False
+
+        if log.ai_detected and log.ai_detected != "healthy":
+            logger.warning(f"🦠 AI Phát hiện bệnh: {log.ai_detected}. Treo máy chờ người dùng!")
+            log.diagnosis_status = LogPlantStatus.USER_PENDING
+            log.system_action_desc = f"Hệ thống tạm dừng do phát hiện dấu hiệu: {log.ai_detected}"
+            asyncio.create_task(wait_user_response(log.id_log, id_device, 300))
+            return True
+        return False
+
+    def _handle_planning_phase(self, log: LogsPlant, device: Device, weather: WeatherData, brain: DeviceKnowledge,
+                               cfg: PlantPackageConfig) -> dict | None:
+        if weather and device.is_outside:
+            env_result = evaluate_environment(
+                temp=weather.temperature, hum=weather.humidity, uv=weather.uv_index,
+                wind=weather.wind_speed, press=weather.pressure, rain_prob=weather.rain_probability,
+                ideal_temp_max=cfg.biological_profile.ideal_range["temperature"]["max"],
+                ideal_temp_min=cfg.biological_profile.ideal_range["temperature"]["min"],
+                ideal_hum_max=cfg.biological_profile.ideal_range["humidity"]["max"],
+                ideal_hum_min=cfg.biological_profile.ideal_range["humidity"]["min"],
+                ideal_uv_max=cfg.biological_profile.ideal_range["uv_index"]["max"],
+                ideal_wind_max=cfg.biological_profile.ideal_range["wind_speed"]["max"],
+                w_vpd=brain.weight_vpd, w_uv=brain.weight_uv, w_wind=brain.weight_wind,
+                vpd_h_slope=cfg.environmental_factors.vpd_high_slope,
+                vpd_l_slope=cfg.environmental_factors.vpd_low_slope,
+                f_max=cfg.environmental_factors.factor_max_limit,
+                f_min=cfg.environmental_factors.factor_min_limit,
+                uv_slope=cfg.environmental_factors.uv_slope,
+                wind_slope=cfg.environmental_factors.wind_slope,
+                rain_min_prob=cfg.rain_strategy.min_prob,
+                rain_reduction=cfg.rain_strategy.reduction_factor,
+                current_moisture=log.moisture_before,
+                crit_moisture=cfg.biological_profile.ideal_range["soil_moisture"]["critical"]
+            )
+
+            mult = env_result["final_multiplier"]
+            should_water = env_result["should_water"]
+
+            log.factor_vpd = env_result["factors"]["vpd"]
+            log.factor_uv = env_result["factors"]["uv"]
+            log.factor_wind = env_result["factors"]["wind"]
+            log.weight_vpd_used = brain.weight_vpd
+            log.weight_uv_used = brain.weight_uv
+            log.weight_wind_used = brain.weight_wind
+
+        else:
+            mult, should_water = 1.0, True
+            log.factor_vpd = log.factor_uv = log.factor_wind = 1.0
+            log.weight_vpd_used = log.weight_uv_used = log.weight_wind_used = 0.0
+
+        cycle_hours = (device.cycle_setting_time or 60) / 60.0
+        log.system_predicted_loss = round(brain.learned_R_base * mult * cycle_hours, 2)
+        log.system_action_desc = f"Hệ số thời tiết: {mult:.2f}x | Dự kiến {cycle_hours:.1f}h tới mất: {log.system_predicted_loss}%"
+
+        ml_to_pump = 0
+        if should_water:
+            ml_to_pump = calc_water_ml(
+                current_m=log.moisture_before,
+                r_base=brain.learned_R_base,
+                w_factor=mult,
+                cycle_hours=cycle_hours,
+                target_m=cfg.biological_profile.ideal_range["soil_moisture"]["target"],
+                max_m=cfg.biological_profile.ideal_range["soil_moisture"]["max"],
+                learned_E=brain.learned_E,
+                safety_margin=cfg.pump_hardware.safety_margin,
+                min_ml=cfg.pump_hardware.min_ml,
+                max_ml=cfg.pump_hardware.max_ml
+            )
+
+        # ==========================================
+        # LUỒNG THỦ CÔNG (MANUAL)
+        # ==========================================
+        if log.trigger_source == "manual":
+            # LUÔN LUÔN CHUYỂN VỀ TRẠNG THÁI NÀY ĐỂ HIỆN LÊN MÀN HÌNH FRONTEND
+            log.diagnosis_status = LogPlantStatus.USER_MANUAL_CARE
+            if ml_to_pump > 0:
+                log.system_action_desc = f"ĐỀ XUẤT TƯỚI: {ml_to_pump}ml. (Hệ số thời tiết: {mult:.2f}x)"
+            else:
+                log.system_action_desc = f"ĐỀ XUẤT: KHÔNG TƯỚI. (Đất đủ ẩm, Hệ số TT: {mult:.2f}x)"
+            return None
+
+        # ==========================================
+        # LUỒNG TỰ ĐỘNG (AUTO)
+        # ==========================================
+        if ml_to_pump > 0:
+            log.water_amount = ml_to_pump
+            log.diagnosis_status = LogPlantStatus.WAITING_POST_WATER
+            log.system_action_desc = f"QUYẾT ĐỊNH: TƯỚI {ml_to_pump}ml. (Hệ số thời tiết: {mult:.2f}x)"
+            return {"action": "relay_on", "value": ml_to_pump, "id_log": log.id_log,
+                    "trigger_source": log.trigger_source}
+
+        # Nếu Auto mà đất đủ ẩm -> Mới chốt sổ
+        log.diagnosis_status = LogPlantStatus.COMPLETED
+        log.system_action_desc = f"QUYẾT ĐỊNH: KHÔNG TƯỚI. (Lý do: Đất vẫn đủ ẩm, Hệ số TT: {mult:.2f}x)"
+        return None
+
+    async def process_telemetry(self, db: Session, payload: dict, log: LogsPlant):
+        logger.info(f"--- [BẮT ĐẦU ORCHESTRATOR] Log_ID: {log.id_log} ---")
+
+        id_device = log.id_device
+        device = db.query(Device).filter_by(id_device=id_device).first()
+        brain = self._get_or_init_brain(db, device)
+        weather = db.query(WeatherData).filter_by(id_weather_data=log.id_weather_data).first()
+        cfg = PackageLoader.get_package_params(device.id_package)
+
+        if payload.get("trigger_learning") == "post_irrigation":
+            self._handle_learning_absorption_phase(log, payload, brain, cfg)
+            db.commit()
+
+            # [THÊM MỚI] Chu kỳ thành công rực rỡ, giải phóng giao diện về IDLE
+            from app.core.ws_manager import manager
+            if device.id_user:
+                await manager.send_personal_message({
+                    "type": "CYCLE_COMPLETED",
+                    "new_state": "IDLE",
+                    "message": "Chu kỳ tưới và học tập đã hoàn tất thành công.",
+                    "log_id": log.id_log
+                }, device.id_user)
+
+            return None
+
+        # TRUYỀN THÊM device VÀ weather VÀO ĐỂ GATEKEEPER CÓ THỂ ĐỐI CHIẾU
+        self._handle_learning_evaporation_phase(db, log, device, weather, payload, brain, cfg)
+
+        is_paused = self._handle_biological_protection_phase(log, id_device)
+        if is_paused:
+            db.commit()
+            return None
+
+        mqtt_command = self._handle_planning_phase(log, device, weather, brain, cfg)
+        db.commit()
+        return mqtt_command
+
+
+smart_orchestrator = SmartOrchestrator()
+
+
+========================================================================================================================
+FILE: app\services\smart_engine\planner.py
+========================================================================================================================
+
+from app.core.logger_config import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def calc_water_ml(
+        current_m: float, r_base: float, w_factor: float, cycle_hours: float,
+        target_m: float, max_m: float, learned_E: float,
+        safety_margin: float, min_ml: int, max_ml: int
+) -> int:
+    """Tính số lượng ml nước cần bơm"""
+
+    # 1. Dự báo mất nước trong TOÀN BỘ chu kỳ tới (Vận tốc x Hệ số x Số giờ)
+    predicted_loss = r_base * w_factor * cycle_hours
+
+    # 2. Tính đỉnh độ ẩm cần bơm tới (Tưới đón đầu)
+    target_peak = target_m + predicted_loss + safety_margin
+
+    # 3. Kìm hãm chống ngạt rễ (Capping at Max)
+    target_peak = min(target_peak, max_m)
+
+    # 4. Yêu cầu ẩm bù đắp
+    gain_req = target_peak - current_m
+
+    # Nếu đất đang ẩm hơn mức cần bơm -> Dừng
+    if gain_req <= 0:
+        logger.info(f"Đất đủ ẩm (Hiện tại {current_m}% >= Đỉnh mục tiêu {target_peak:.1f}%). Bỏ qua tưới.")
+        return 0
+
+    # 5. Quy đổi độ ẩm (%) ra lượng nước (ml) thông qua Hệ số ngấm E
+    raw_ml = gain_req * learned_E
+
+    # 6. Giới hạn bơm vật lý
+    if raw_ml < min_ml:
+        logger.info(f"Lượng nước quá ít ({raw_ml:.0f}ml < {min_ml}ml). Tắt bơm bảo vệ rơ-le.")
+        return 0
+
+    return int(min(raw_ml, max_ml))
+
+
+========================================================================================================================
+FILE: app\services\smart_engine\stability.py
+========================================================================================================================
+
+from app.core.logger_config import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def is_in_deadzone(current_m: float, prev_m: float, deadzone_th: float) -> bool:
+    """Lọc nhiễu: Bỏ qua biến động quá nhỏ của cảm biến (VD: lệch < 1.5%)"""
+    if current_m is None or prev_m is None:
+        return False
+    return abs(current_m - prev_m) <= deadzone_th
+
+
+def detect_interference(current_m: float, prev_m: float, pump_ml: float, limit: float) -> bool:
+    """Phát hiện ngoại cảnh can thiệp (VD: Tưới tay, Trời mưa)"""
+    if current_m is None or prev_m is None:
+        return False
+    # Nếu bơm < 10ml (gần như tắt) MÀ độ ẩm lại TĂNG VỌT > giới hạn
+    return (pump_ml <= 10.0) and (current_m > (prev_m + limit))
+
+
+def calc_confidence(
+        actual: float, predicted: float, learned: float,
+        w_hist: float, w_sens: float, w_weath: float,
+        is_evaporation: bool = False
+) -> float:
+    """Tính điểm tin cậy cho một lần học (0.1 -> 1.0)"""
+    if learned == 0:
+        return 0.5  # Chưa có bài học nào, mức tin cậy trung bình
+
+    # Điểm Lịch sử (Thực tế lệch so với bài học cũ bao nhiêu %)
+    dev = abs(actual - learned) / learned
+    history_score = max(0.0, 1.0 - (dev / 0.5))
+
+    # Điểm Cảm biến (Cố định ở mức 0.8 cho Hardware Onion v1)
+    sensor_score = 0.8
+
+    # Áp dụng cho Hệ số ngấm (E) - Không phụ thuộc thời tiết
+    if not is_evaporation:
+        score = (history_score * w_hist) + (sensor_score * w_sens)
+        return round(min(1.0, max(0.1, score)), 2)
+
+    # Áp dụng cho Hệ số bốc hơi (R_base) - Phụ thuộc rất mạnh vào thời tiết dự báo
+    weather_score = 0.5
+    if predicted > 0:
+        weather_dev = abs(actual - predicted) / predicted
+        weather_score = max(0.0, 1.0 - (weather_dev / 0.6))
+
+    score = (history_score * w_hist) + (sensor_score * w_sens) + (weather_score * w_weath)
+    return round(min(1.0, max(0.1, score)), 2)
+
+
+========================================================================================================================
+FILE: packages\onion\care_actions.json
+========================================================================================================================
+
+{
+  "purple_blotch": {
+    "water_multiplier": 0.8,
+    "block_auto_irrigation": false,
+    "system_action": "Giảm 20% lượng nước để đất khô thoáng, hạn chế nấm lây lan.",
+    "system_cannot": ["Cắt bỏ các lá bị đốm tím mang đi tiêu hủy.", "Phun thuốc gốc đồng (Copper)."]
+  },
+  "root_rot": {
+    "water_multiplier": 0.0,
+    "block_auto_irrigation": true,
+    "system_action": "Ngừng tưới hoàn toàn.",
+    "system_cannot": ["Nhổ cây lên kiểm tra rễ, thay đất mới có độ thoát nước tốt hơn."]
+  }
+}
+
+
+========================================================================================================================
+FILE: packages\onion\checklist.json
+========================================================================================================================
+
+{
+  "color_change": {
+    "title": "Hệ thống phát hiện màu sắc bất thường. Bạn thấy dấu hiệu nào dưới đây?",
+    "symptoms": [
+      {
+        "id": "purple_brown_spots",
+        "label": "Lá có đốm hình bầu dục màu tím hoặc nâu",
+        "disease_mapping": { "purple_blotch": 0.8 }
+      },
+      {
+        "id": "yellow_base",
+        "label": "Gốc cây/Lá ngả vàng nhạt",
+        "disease_mapping": { "root_rot": 0.6, "wilting": 0.3 }
+      },
+      {
+        "id": "white_powder",
+        "label": "Có lớp bột trắng bám trên lá",
+        "disease_mapping": { "pest_damage": 0.7 }
+      }
+    ]
+  },
+  "shape_change": {
+    "title": "Hệ thống phát hiện hình dáng cây bị biến dạng. Bạn thấy gì?",
+    "symptoms": [
+      {
+        "id": "leaf_bend",
+        "label": "Lá bị gập, gãy gục xuống",
+        "disease_mapping": { "wilting": 0.6, "root_rot": 0.2 }
+      },
+      {
+        "id": "soft_bulb",
+        "label": "Củ hành bị mềm nhũn, có nước chảy ra",
+        "disease_mapping": { "root_rot": 0.9 }
+      }
+    ]
+  }
+}
+
+
+========================================================================================================================
+FILE: packages\onion\diseases.json
+========================================================================================================================
+
+{
+  "purple_blotch": { "name": "Bệnh Đốm Tím", "threshold": 0.7 },
+  "root_rot": { "name": "Bệnh Thối Rễ", "threshold": 0.8 },
+  "wilting": { "name": "Héo rũ do thiếu nước", "threshold": 0.6 },
+  "pest_damage": { "name": "Sâu ăn lá", "threshold": 0.5 }
+}
+
+
+========================================================================================================================
+FILE: packages\onion\params.json
+========================================================================================================================
+
+{
+  "biological_profile": {
+    "ideal_range": {
+      "soil_moisture": { "min": 40.0, "max": 75.0, "target": 60.0, "critical": 30.0 },
+      "temperature": { "min": 15.0, "max": 30.0 },
+      "humidity": { "min": 45.0, "max": 65.0 },
+      "uv_index": { "max": 8.0 },
+      "wind_speed": { "max": 5.0 }
+    },
+    "base_weights": { "vpd": 0.6, "wind": 0.2, "uv": 0.2 }
+  },
+  "environmental_factors": {
+    "vpd_high_slope": 0.2,
+    "vpd_low_slope": 0.3,
+    "uv_slope": 0.05,
+    "wind_slope": 0.05,
+    "pressure_slope": 0.02,
+    "factor_max_limit": 1.5,
+    "factor_min_limit": 0.7
+  },
+  "rain_strategy": {
+    "min_prob": 75.0,
+    "reduction_factor": 0.1,
+    "critical_moisture": 30.0
+  },
+  "stability_and_learning": {
+    "deadzone_threshold": 1.5,
+    "interference_limit": 5.0,
+    "learning_rate_alpha": 0.2,
+    "max_delta_step_percent": 15.0,
+    "outlier_threshold_percent": 50.0,
+    "confidence_weights": {
+      "history_consistency": 0.4,
+      "sensor_stability": 0.3,
+      "weather_alignment": 0.3
+    }
+  },
+  "pump_hardware": {
+    "min_ml": 50,
+    "max_ml": 800,
+    "safety_margin": 5.0
+  }
+}
+
+
+========================================================================================================================
+FILE: utils\package_loader.py
+========================================================================================================================
+
+import json
+import os
+from fastapi import HTTPException
+from app.core.config import settings
+from app.core.package_config import PlantPackageConfig
+
+class PackageLoader:
+    BASE_PATH = settings.BASE_PATH_PACKAGE
+
+    @staticmethod
+    def get_package_params(package_id: str) -> PlantPackageConfig:
+        # Nếu params.json không tồn tại, thử tìm profile.json (Do lúc nãy ta đặt tên ở Admin form là profile)
+        path = os.path.join(PackageLoader.BASE_PATH, package_id, "params.json")
+        if not os.path.exists(path):
+            path = os.path.join(PackageLoader.BASE_PATH, package_id, "profile.json")
+            if not os.path.exists(path):
+                raise HTTPException(status_code=404, detail="File params.json / profile.json không tồn tại.")
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return PlantPackageConfig(**data)
+
+    @staticmethod
+    def get_json_file(package_id: str, filename: str) -> dict:
+        path = os.path.join(PackageLoader.BASE_PATH, package_id, filename)
+        if not os.path.exists(path):
+            return {}
+        with open(path, "r", encoding="utf-8") as f:
+            try:
+                return json.load(f)
+            except json.JSONDecodeError:
+                return {}
+
+    @staticmethod
+    def get_checklist(package_id: str) -> dict:
+        return PackageLoader.get_json_file(package_id, "checklist.json")
+
+    @staticmethod
+    def get_care(package_id: str) -> dict:
+        return PackageLoader.get_json_file(package_id, "care_actions.json")
+
+    @staticmethod
+    def get_diseases(package_id: str) -> dict:
+        return PackageLoader.get_json_file(package_id, "diseases.json")
+
+    @staticmethod
+    def get_config(package_id: str, config_name: str) -> dict:
+        return PackageLoader.get_json_file(package_id, f"{config_name}.json")
+

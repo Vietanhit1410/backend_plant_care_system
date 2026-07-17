@@ -1,0 +1,1390 @@
+========================================================================================================================
+PROJECT STRUCTURE
+========================================================================================================================
+
+dashboard
+├── .gitignore
+├── create_dataset.py
+├── debug_result_view.jpg
+├── delete_photo.py
+├── deletebackground.py
+├── draw_bdbox.py
+├── images.jpg
+├── lab.py
+├── model_detion_v2.pt
+├── model_detion_v4.pt
+├── model_detion_v5.pt
+├── requirements.txt
+└── resize.py
+
+========================================================================================================================
+PROJECT SOURCE CODE
+========================================================================================================================
+
+
+========================================================================================================================
+FILE: create_dataset.py
+========================================================================================================================
+
+import cv2
+import numpy as np
+import random
+import os
+import math
+from pathlib import Path
+import concurrent.futures
+import multiprocessing
+import requests
+import base64
+import time
+
+# =====================================================================
+# BẢNG ĐIỀU KHIỂN V22 (CONTROL PANEL)
+# =====================================================================
+TARGET_SIZE = 640
+NUM_SYNTHETIC_IMAGES = 2000
+DEBUG_IMAGE_LIMIT = 40
+
+# 1. TỈ LỆ XUẤT HIỆN CÁC LOẠI RUỘNG
+PROB_HEALTHY = 0.40
+PROB_SINGLE_DISEASE = 0.30
+PROB_MIXED = 0.20
+PROB_COMPLEX_DUAL = 0.10
+
+# 2. NGƯỠNG HIỂN THỊ (Lọc rác)
+MIN_VISIBLE_AREA = 150  # Diện tích (số pixel) tối thiểu để giữ lại nhãn
+POLY_SIMPLIFY_FACTOR = 0.003  # Độ mượt của đường viền Polygon (0.001 - 0.005)
+
+CLASS_ID = {
+    "color_change": 0,
+    "shape_change": 1,
+    "healthy": 2
+}
+
+# 3. CẤU HÌNH GEN-AI HEALING (STABLE DIFFUSION IMG2IMG)
+# Yêu cầu: Chạy Automatic1111 WebUI tại máy local với tham số --api
+ENABLE_IMG2IMG = False  # Bật thành True nếu bạn đã bật Stable Diffusion API
+SD_API_URL = "http://127.0.0.1:7860/sdapi/v1/img2img"
+DENOISING_STRENGTH = 0.20  # CỰC KỲ QUAN TRỌNG: Chỉ ở mức 0.15 - 0.25 để giữ nguyên hình dáng lá, chỉ sửa ánh sáng/vết ghép
+
+# =====================================================================
+# CẤU HÌNH THƯ MỤC
+# =====================================================================
+DIR_BASE = Path(r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\items")
+DIR_BG_SOIL = DIR_BASE / "soil_backgrounds"
+DIR_CLUMPS_HEALTHY = DIR_BASE / "healthy_leaf"
+DIR_DISEASE_COLOR = DIR_BASE / "color_change_leaf"
+DIR_DISEASE_SHAPE = DIR_BASE / "shape_change_leaf"
+
+DIR_OUTPUT = Path(r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\test_create_dataset_v22")
+(DIR_OUTPUT / "images").mkdir(parents=True, exist_ok=True)
+(DIR_OUTPUT / "labels").mkdir(parents=True, exist_ok=True)
+(DIR_OUTPUT / "images_debug").mkdir(parents=True, exist_ok=True)
+
+
+# =====================================================================
+# HÀM KẾT NỐI STABLE DIFFUSION API (GEN-AI HEALING)
+# =====================================================================
+def apply_genai_healing(image_bgr):
+    """Đưa ảnh cắt dán qua Img2Img để làm mờ viền, tạo bóng đổ và ánh sáng tự nhiên"""
+    if not ENABLE_IMG2IMG:
+        return image_bgr
+
+    _, buffer = cv2.imencode('.jpg', image_bgr)
+    img_str = base64.b64encode(buffer).decode('utf-8')
+
+    payload = {
+        "init_images": [img_str],
+        "prompt": "high quality, realistic onion field, agricultural photography, natural lighting, seamless textures, high resolution, soft shadows",
+        "negative_prompt": "cartoon, 3d, artificial, fake, bad lighting, visible cut and paste, outline, glowing edges",
+        "denoising_strength": DENOISING_STRENGTH,
+        "steps": 20,
+        "cfg_scale": 7,
+        "width": TARGET_SIZE,
+        "height": TARGET_SIZE,
+        "sampler_name": "DPM++ 2M Karras"
+    }
+
+    try:
+        response = requests.post(url=SD_API_URL, json=payload, timeout=60)
+        r = response.json()
+        if 'images' in r:
+            result_b64 = r['images'][0]
+            img_data = base64.b64decode(result_b64)
+            nparr = np.frombuffer(img_data, np.uint8)
+            img_restored = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            return img_restored
+        else:
+            print("Cảnh báo: Lỗi phản hồi từ SD API.")
+            return image_bgr
+    except Exception as e:
+        print(f"Cảnh báo lỗi Img2Img (Bỏ qua ảnh này): {e}")
+        return image_bgr
+
+
+def apply_camera_effects(image):
+    if ENABLE_IMG2IMG:
+        return image  # Nếu dùng GenAI thì không cần thêm nhiễu CV2 thủ công nữa
+
+    img_aug = image.copy()
+    alpha = random.uniform(0.7, 1.2)
+    beta = random.randint(-20, 20)
+    img_aug = cv2.convertScaleAbs(img_aug, alpha=alpha, beta=beta)
+
+    if random.random() < 0.2:
+        size = random.choice([3, 5])
+        kernel = np.zeros((size, size))
+        kernel[int((size - 1) / 2), :] = np.ones(size) / size
+        angle = random.randint(0, 180)
+        M = cv2.getRotationMatrix2D((size / 2, size / 2), angle, 1)
+        kernel = cv2.warpAffine(kernel, M, (size, size))
+        img_aug = cv2.filter2D(img_aug, -1, kernel)
+
+    return img_aug
+
+
+# --- (CÁC HÀM BLEND, FIND_TIPS, APPLY COLOR GIỮ NGUYÊN TỪ V21 DO ĐÃ TỐT) ---
+def blend_patch(clump_bg, patch_fg, cx, cy):
+    c_h, c_w = clump_bg.shape[:2]
+    p_h, p_w = patch_fg.shape[:2]
+
+    left, top = cx - p_w // 2, cy - p_h // 2
+    x1, y1 = max(0, left), max(0, top)
+    x2, y2 = min(c_w, left + p_w), min(c_h, top + p_h)
+
+    if x1 >= x2 or y1 >= y2: return clump_bg, None
+
+    px1, py1 = x1 - left, y1 - top
+    px2, py2 = px1 + (x2 - x1), py1 + (y2 - y1)
+
+    patch_crop = patch_fg[py1:py2, px1:px2].copy()
+    clump_roi = clump_bg[y1:y2, x1:x2].copy()
+
+    patch_alpha_raw = (patch_crop[:, :, 3] / 255.0)
+    patch_alpha_soft = cv2.GaussianBlur(patch_alpha_raw, (5, 5), 0)
+    clump_alpha_mask = (clump_roi[:, :, 3] / 255.0)
+
+    patch_rgb = patch_crop[:, :, :3].astype(np.float32)
+    clump_rgb = clump_roi[:, :, :3].astype(np.float32)
+
+    valid_clump_mask = clump_alpha_mask > 0.1
+    valid_patch_mask = patch_alpha_soft > 0.1
+
+    if np.any(valid_clump_mask) and np.any(valid_patch_mask):
+        c_gray = cv2.cvtColor(clump_roi[:, :, :3], cv2.COLOR_BGR2GRAY)
+        p_gray = cv2.cvtColor(patch_crop[:, :, :3], cv2.COLOR_BGR2GRAY)
+        c_mean = np.mean(c_gray[valid_clump_mask])
+        p_mean = np.mean(p_gray[valid_patch_mask])
+
+        if p_mean > 10:
+            ratio = c_mean / p_mean
+            ratio = np.clip(ratio, 0.5, 1.5)
+            patch_rgb = np.clip(patch_rgb * ratio, 0, 255)
+
+    effective_alpha = patch_alpha_soft * clump_alpha_mask
+    effective_alpha_3d = np.expand_dims(effective_alpha, axis=2)
+
+    blended_rgb = (patch_rgb * effective_alpha_3d) + (clump_rgb * (1.0 - effective_alpha_3d))
+    clump_bg[y1:y2, x1:x2, :3] = blended_rgb.astype(np.uint8)
+
+    if np.sum(effective_alpha) > 0:
+        spot_mask = np.zeros((c_h, c_w), dtype=bool)
+        spot_mask[y1:y2, x1:x2] = (effective_alpha > 0.45)
+        return clump_bg, spot_mask
+    return clump_bg, None
+
+
+def find_absolute_tips(clump_img):
+    alpha = clump_img[:, :, 3]
+    h, w = alpha.shape
+    top_profile = np.full(w, h)
+    y_idx, x_idx = np.where(alpha > 128)
+
+    for x, y in zip(x_idx, y_idx):
+        if y < top_profile[x]:
+            top_profile[x] = y
+
+    tips = []
+    step = 12
+    for x in range(step, w - step):
+        if top_profile[x] == h: continue
+        local_min_y = np.min(top_profile[x - step:x + step + 1])
+        if top_profile[x] == local_min_y:
+            if top_profile[x] < h * 0.5:
+                tips.append((x, top_profile[x]))
+
+    filtered_tips = []
+    for tx, ty in tips:
+        if not any(math.hypot(tx - fx, ty - fy) < 20 for fx, fy in filtered_tips):
+            filtered_tips.append((tx, ty))
+    return filtered_tips
+
+
+def apply_color_change_to_clump(clump_png, patch_png):
+    result = clump_png.copy()
+    c_h, c_w = result.shape[:2]
+    p_h, p_w = patch_png.shape[:2]
+
+    true_tips = find_absolute_tips(clump_png)
+
+    alpha_channel = result[:, :, 3]
+    y_idx, x_idx = np.where(alpha_channel > 50)
+    if len(y_idx) == 0: return result, []
+
+    masks = []
+    is_tip_burn_mode = (random.random() < 0.85)
+
+    if is_tip_burn_mode and len(true_tips) > 0:
+        num_streaks = random.randint(3, 6)
+        random.shuffle(true_tips)
+        selected_tips = true_tips[:num_streaks]
+
+        for tip_x, tip_y in selected_tips:
+            scale_h = random.uniform(0.3, 0.8)
+            new_h = max(60, int(c_h * scale_h))
+            new_w = max(15, int(c_w * random.uniform(0.05, 0.12)))
+
+            patch_resized = cv2.resize(patch_png, (new_w, new_h))
+            gradient = np.linspace(1.0, 0.0, new_h).reshape(-1, 1)
+            gradient_2d = np.repeat(gradient, new_w, axis=1)
+            patch_resized[:, :, 3] = (patch_resized[:, :, 3] * gradient_2d).astype(np.uint8)
+
+            cx = tip_x
+            cy = tip_y + (new_h // 2)
+
+            angle = random.uniform(-4, 4)
+            M = cv2.getRotationMatrix2D((new_w // 2, new_h // 2), angle, 1)
+            patch_rot = cv2.warpAffine(patch_resized, M, (new_w, new_h), borderValue=(0, 0, 0, 0))
+
+            result, msk = blend_patch(result, patch_rot, cx, cy)
+            if msk is not None: masks.append(msk)
+    else:
+        num_spots = random.randint(2, 5)
+        for _ in range(num_spots):
+            scale_w = random.uniform(0.08, 0.15)
+            new_w = max(18, int(c_w * scale_w))
+            new_h = max(18, int(new_w * (p_h / (p_w + 1e-5))))
+
+            patch_resized = cv2.resize(patch_png, (new_w, new_h))
+            angle = random.randint(0, 360)
+            M = cv2.getRotationMatrix2D((new_w // 2, new_h // 2), angle, 1)
+            patch_rot = cv2.warpAffine(patch_resized, M, (new_w, new_h), borderValue=(0, 0, 0, 0))
+
+            rand_idx = random.randint(0, len(y_idx) - 1)
+            cx, cy = x_idx[rand_idx], y_idx[rand_idx]
+
+            result, msk = blend_patch(result, patch_rot, cx, cy)
+            if msk is not None: masks.append(msk)
+
+    return result, masks
+
+
+def paste_clump_to_bg(bg, clump_png, x, y):
+    h_bg, w_bg = bg.shape[:2]
+    new_h, new_w = clump_png.shape[:2]
+
+    # Bóng đổ giả (GenAI sẽ xử lý lại phần này cho chân thực hơn)
+    shadow = np.zeros((new_h, new_w, 4), dtype=np.uint8)
+    cv2.ellipse(shadow, (new_w // 2, int(new_h * 0.95)), (int(new_w * 0.3), int(new_h * 0.05)), 0, 0, 360,
+                (0, 0, 0, 150), -1)
+    shadow = cv2.GaussianBlur(shadow, (21, 21), 0)
+
+    alpha_c = np.expand_dims(clump_png[:, :, 3] / 255.0, axis=2)
+    alpha_s = np.expand_dims(shadow[:, :, 3] / 255.0, axis=2)
+
+    combined_alpha = np.clip(alpha_c + alpha_s - alpha_c * alpha_s, 0, 1)
+    combined_rgb = clump_png[:, :, :3] * alpha_c + shadow[:, :, :3] * alpha_s * (1 - alpha_c)
+
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(w_bg, x + new_w), min(h_bg, y + new_h)
+
+    if x1 >= x2 or y1 >= y2: return bg, None
+
+    px1, py1 = x1 - x, y1 - y
+    px2, py2 = px1 + (x2 - x1), py1 + (y2 - y1)
+
+    patch_alpha = combined_alpha[py1:py2, px1:px2]
+    patch_rgb = combined_rgb[py1:py2, px1:px2]
+
+    bg_roi = bg[y1:y2, x1:x2].astype(np.float32)
+    blended = (patch_rgb) + (bg_roi * (1.0 - patch_alpha))
+    bg[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
+
+    return bg, (x1, y1, x2, y2, px1, py1, px2, py2)
+
+
+def generate_synthetic_scene(bg_img, list_healthy, list_color_change, list_shape_change, target_size=TARGET_SIZE):
+    result_img = cv2.resize(bg_img, (target_size, target_size))
+    instance_map = np.zeros((target_size, target_size), dtype=np.int32)
+    label_dict = {}
+    current_instance_id = 1
+
+    field_rand = random.random()
+    if field_rand < PROB_HEALTHY:
+        field_type = "Healthy"
+    elif field_rand < PROB_HEALTHY + PROB_SINGLE_DISEASE:
+        field_type = "Single_Disease"
+    elif field_rand < PROB_HEALTHY + PROB_SINGLE_DISEASE + PROB_MIXED:
+        field_type = "Mixed"
+    else:
+        field_type = "Complex_Dual"
+
+    num_clumps = random.randint(25, 40)
+    placements = []
+    y_range = (int(target_size * 0.8), int(target_size * 1.5))
+    scale_range = (0.7, 1.4)
+
+    for i in range(num_clumps):
+        y_base = random.randint(y_range[0], y_range[1])
+        x_base = random.randint(-100, target_size + 100)
+        scale = np.interp(y_base, y_range, scale_range) * random.uniform(0.9, 1.1)
+
+        has_color = False
+        has_shape = False
+
+        if field_type == "Single_Disease":
+            if random.random() < 0.5:
+                has_color = random.random() < 0.4
+            else:
+                has_shape = random.random() < 0.4
+        elif field_type == "Mixed":
+            if random.random() < 0.3:
+                has_color = True
+            elif random.random() < 0.3:
+                has_shape = True
+        elif field_type == "Complex_Dual":
+            if random.random() < 0.2:
+                has_shape = True
+                has_color = True
+
+        placements.append({"y": y_base, "x": x_base, "s": scale, "color": has_color, "shape": has_shape})
+
+    placements.sort(key=lambda item: item["y"])
+
+    for item in placements:
+        y_base = item["y"]
+        x_pos = item["x"]
+        scale = item["s"]
+        has_color = item["color"]
+        has_shape = item["shape"]
+
+        clump_png = None
+        if has_shape and list_shape_change:
+            clump_path = random.choice(list_shape_change)
+            clump_png = cv2.imread(str(clump_path), cv2.IMREAD_UNCHANGED)
+        else:
+            clump_path = random.choice(list_healthy)
+            clump_png = cv2.imread(str(clump_path), cv2.IMREAD_UNCHANGED)
+
+        if clump_png is None or clump_png.shape[2] != 4: continue
+
+        angle = random.uniform(-15, 15)
+        M = cv2.getRotationMatrix2D((clump_png.shape[1] // 2, clump_png.shape[0]), angle, 1)
+        clump_png = cv2.warpAffine(clump_png, M, (clump_png.shape[1], clump_png.shape[0]), borderValue=(0, 0, 0, 0))
+
+        foreshorten_ratio = random.uniform(0.75, 0.85)
+        new_w = int(clump_png.shape[1] * scale)
+        new_h = int(clump_png.shape[0] * scale * foreshorten_ratio)
+
+        if new_w <= 0 or new_h <= 0: continue
+        clump_scaled = cv2.resize(clump_png, (new_w, new_h))
+
+        local_disease_masks = []
+        if has_color and list_color_change:
+            patch_path = random.choice(list_color_change)
+            patch_png = cv2.imread(str(patch_path), cv2.IMREAD_UNCHANGED)
+            if patch_png is not None and patch_png.shape[2] == 4:
+                clump_scaled, local_disease_masks = apply_color_change_to_clump(clump_scaled, patch_png)
+
+        y_topleft = y_base - new_h
+        x_topleft = x_pos
+
+        result_img, crop_coords = paste_clump_to_bg(result_img, clump_scaled, x_topleft, y_topleft)
+        if crop_coords is None: continue
+        x1, y1, x2, y2, px1, py1, px2, py2 = crop_coords
+
+        occlusion_mask = clump_scaled[py1:py2, px1:px2, 3] > 180
+        instance_map[y1:y2, x1:x2][occlusion_mask] = -1
+
+        if has_shape:
+            instance_map[y1:y2, x1:x2][occlusion_mask] = current_instance_id
+            label_dict[current_instance_id] = CLASS_ID["shape_change"]
+            current_instance_id += 1
+
+        if has_color and local_disease_masks:
+            for spot_mask in local_disease_masks:
+                spot_crop = spot_mask[py1:py2, px1:px2]
+                valid_spot = spot_crop & occlusion_mask
+                if np.sum(valid_spot) > 0:
+                    instance_map[y1:y2, x1:x2][valid_spot] = current_instance_id
+                    label_dict[current_instance_id] = CLASS_ID["color_change"]
+                    current_instance_id += 1
+
+    # -------------------------------------------------------------
+    # V22: YOLO INSTANCE SEGMENTATION LẬP BẢN ĐỒ ĐA GIÁC CHI TIẾT
+    # -------------------------------------------------------------
+    labels = []
+    for inst_id, cls_id in label_dict.items():
+        visible_mask = (instance_map == inst_id).astype(np.uint8) * 255
+
+        # Tìm đường viền của vết bệnh/lá cây
+        contours, _ = cv2.findContours(visible_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        for cnt in contours:
+            area = cv2.contourArea(cnt)
+            if area < MIN_VISIBLE_AREA:
+                continue
+
+            # Làm mượt đa giác để giảm bớt dung lượng file TXT
+            epsilon = POLY_SIMPLIFY_FACTOR * cv2.arcLength(cnt, True)
+            approx = cv2.approxPolyDP(cnt, epsilon, True)
+
+            # Cần ít nhất 3 điểm để tạo thành một đa giác hợp lệ
+            if len(approx) < 3:
+                continue
+
+            # Chuẩn hóa tọa độ Polygon về dải [0, 1] cho định dạng YOLO
+            norm_points = []
+            for pt in approx:
+                nx = max(0.0, min(1.0, pt[0][0] / target_size))
+                ny = max(0.0, min(1.0, pt[0][1] / target_size))
+                norm_points.extend([nx, ny])
+
+            line = f"{cls_id} " + " ".join([f"{n:.6f}" for n in norm_points])
+            labels.append(line)
+
+    # Nếu không bật GenAI, dùng filter thủ công
+    result_img = apply_camera_effects(result_img)
+
+    # Bước nhảy vọt V22: Áp dụng AI Tạo sinh để hàn gắn ảnh
+    if ENABLE_IMG2IMG:
+        result_img = apply_genai_healing(result_img)
+
+    cv2.putText(result_img, f"Dist: {field_type} | Mode: V22 Seg+GenAI",
+                (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+
+    return result_img, labels
+
+
+def draw_debug_polygons(img, labels):
+    """Vẽ debug cho Polygon Segmentation thay vì OBB"""
+    img_debug = img.copy()
+    colors = {0: (0, 0, 255), 1: (255, 0, 0), 2: (0, 255, 0)}
+
+    # Làm mờ ảnh nền một chút để nhãn nổi bật hơn
+    overlay = img_debug.copy()
+
+    for label_str in labels:
+        parts = label_str.split()
+        cls_id = int(parts[0])
+
+        # Phân tách mảng tọa độ 1D thành các điểm 2D (x, y)
+        pts = np.array([float(p) for p in parts[1:]]).reshape(-1, 2)
+        pts[:, 0] *= TARGET_SIZE
+        pts[:, 1] *= TARGET_SIZE
+        pts = np.int32(pts)
+
+        color = colors.get(cls_id, (255, 255, 255))
+
+        # Tô màu vùng segmentation (Alpha blending)
+        cv2.fillPoly(overlay, [pts], color)
+
+        # Vẽ viền ranh giới sắc nét
+        cv2.polylines(img_debug, [pts], isClosed=True, color=color, thickness=2)
+
+        # Gắn text tên bệnh
+        top_y_idx = np.argmin(pts[:, 1])
+        top_pt = pts[top_y_idx]
+        class_name = [k for k, v in CLASS_ID.items() if v == cls_id][0]
+        cv2.putText(img_debug, class_name, (top_pt[0], max(15, top_pt[1] - 5)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+
+    # Trộn ảnh để ra hiệu ứng trong suốt (Segmentation Mask)
+    cv2.addWeighted(overlay, 0.3, img_debug, 0.7, 0, img_debug)
+    return img_debug
+
+
+def process_single_image(args):
+    i, list_bgs, list_healthy, list_color, list_shape = args
+
+    np.random.seed()
+    random.seed()
+
+    bg_path = random.choice(list_bgs)
+    bg_img = cv2.imread(str(bg_path))
+    if bg_img is None: return False
+
+    try:
+        img_final, labels = generate_synthetic_scene(bg_img, list_healthy, list_color, list_shape)
+
+        file_name = f"field_scene_{i:04d}"
+        cv2.imwrite(str(DIR_OUTPUT / "images" / f"{file_name}.jpg"), img_final)
+        (DIR_OUTPUT / "labels" / f"{file_name}.txt").write_text("\n".join(labels))
+
+        if i < DEBUG_IMAGE_LIMIT:
+            img_debug = draw_debug_polygons(img_final, labels)
+            cv2.imwrite(str(DIR_OUTPUT / "images_debug" / f"{file_name}_debug.jpg"), img_debug)
+
+        return True
+
+    except Exception as e:
+        print(f"Lỗi tại ảnh thứ {i}: {e}")
+        return False
+
+
+def main():
+    print("Khởi động trình tạo Dataset Hành V22 (Segmentation + GenAI Healing)...")
+    list_bgs = list(DIR_BG_SOIL.glob("*.*"))
+    list_healthy = list(DIR_CLUMPS_HEALTHY.glob("*.png"))
+    list_color = list(DIR_DISEASE_COLOR.glob("*.png"))
+    list_shape = list(DIR_DISEASE_SHAPE.glob("*.png"))
+
+    if not list_bgs or not list_healthy:
+        print("Lỗi: Không tìm thấy ảnh nền đất hoặc khóm hành khỏe. Hãy kiểm tra lại đường dẫn!")
+        return
+
+    num_cores = multiprocessing.cpu_count()
+
+    # Rất quan trọng: Nếu gọi SD API, giảm số luồng xuống 1 hoặc 2 để không làm sập GPU (Out of VRAM)
+    if ENABLE_IMG2IMG:
+        max_workers = 1  # Hoặc 2 tùy sức mạnh VGA của bạn
+        print(f"BẬT CHẾ ĐỘ GENAI HEALING! Giới hạn luồng (Workers) xuống {max_workers} để bảo vệ GPU.")
+    else:
+        max_workers = max(1, num_cores - 2)
+        print(f"BẮT ĐẦU CHẾ ĐỘ TỐC ĐỘ CAO (Dùng {max_workers} luồng CPU).")
+
+    print(f"Bắt đầu render {NUM_SYNTHETIC_IMAGES} ảnh (Format: YOLO Segmentation Polygon).")
+
+    tasks = [(i, list_bgs, list_healthy, list_color, list_shape) for i in range(NUM_SYNTHETIC_IMAGES)]
+
+    completed_count = 0
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+        for result in executor.map(process_single_image, tasks):
+            completed_count += 1
+            if completed_count % 50 == 0:
+                print(f"Đã tạo {completed_count}/{NUM_SYNTHETIC_IMAGES} ảnh...")
+
+    print("Hoàn thành quá trình tạo dataset V22!")
+
+
+if __name__ == '__main__':
+    multiprocessing.freeze_support()
+    main()
+
+
+========================================================================================================================
+FILE: delete_photo.py
+========================================================================================================================
+
+
+
+
+========================================================================================================================
+FILE: deletebackground.py
+========================================================================================================================
+
+from pathlib import Path
+
+from PIL import Image
+import numpy as np
+
+input_path = Path(r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\healthy_patches_edit\Gemini_Generated_Image_u40yoiu40yoiu40y.png")
+img = Image.open(input_path).convert("RGBA")
+arr = np.array(img)
+
+# detect near-uniform light gray background
+# convert to float to avoid integer overflow when squaring
+rgb = arr[:, :, :3].astype(np.float32)
+bg = np.array([238.0, 238.0, 238.0], dtype=np.float32)  # typical light gray background
+# compute Euclidean distance safely
+diff = rgb - bg
+sum_sq = np.sum(diff * diff, axis=2, dtype=np.float32)
+# ensure non-negative before sqrt
+sum_sq = np.maximum(sum_sq, 0.0)
+dist = np.sqrt(sum_sq)
+
+# Make background transparent: threshold distances
+alpha = np.full(dist.shape, 255, dtype=np.uint8)
+mask_bg = dist < 18.0
+alpha[mask_bg] = 0
+
+# Slightly soften edge pixels
+edge = (dist >= 18.0) & (dist < 35.0)
+# compute edge alpha values in float, clip to [0,255], then cast
+edge_vals = ( (dist[edge] - 18.0) / (35.0 - 18.0) ) * 255.0
+edge_vals = np.clip(edge_vals, 0.0, 255.0).astype(np.uint8)
+alpha[edge] = edge_vals
+
+out = arr.copy()
+# ensure out has 4 channels
+if out.shape[2] != 4:
+    # add full-255 alpha channel
+    alpha_chan = np.full((out.shape[0], out.shape[1], 1), 255, dtype=np.uint8)
+    out = np.concatenate([out[:, :, :3], alpha_chan], axis=2)
+
+out[:, :, 3] = alpha
+
+output_path = Path(r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\healthy_patches_edit\Gemini_Generated_Image_u40yoiu40yoiu40y.png")
+Image.fromarray(out, "RGBA").save(output_path)
+
+print(output_path)
+
+
+========================================================================================================================
+FILE: draw_bdbox.py
+========================================================================================================================
+
+import cv2
+import os
+from pathlib import Path
+import numpy as np
+import math
+
+# =========================
+# CẤU HÌNH
+# =========================
+IMAGE_FOLDER = Path(r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\origin_pic_for_draw\images")
+OUTPUT_FOLDER = Path(r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\origin_pic_for_draw\labels")
+RENAME_PREFIX = "field_scene"
+
+# CẤU HÌNH QUAN TRỌNG: True = Lưu format YOLO OBB (hỗ trợ xoay chéo), False = Lưu format YOLO thường
+USE_OBB_FORMAT = True
+
+CLASSES = {
+    0: "color_change",
+    1: "shape_change",
+    2: "healthy"
+}
+
+VALID_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".webp"]
+
+SKIP_LABELED_IMAGES = True
+AUTO_RENAME_ON_START = True
+
+# ===== UI APP FRAME =====
+WINDOW_NAME = "YOLO OBB Label Tool - Pro Edition"
+APP_W = 1400
+APP_H = 900
+
+HEADER_H = 90
+FOOTER_H = 70
+SIDE_PAD = 40
+TOP_PAD = 20
+BOTTOM_PAD = 20
+
+BG_COLOR = (22, 22, 26)
+PANEL_COLOR = (34, 34, 40)
+TEXT_COLOR = (235, 235, 235)
+SUBTEXT_COLOR = (180, 180, 190)
+ACCENT_COLOR = (0, 220, 255)
+BOX_COLOR = (0, 255, 120)
+DRAW_COLOR = (0, 120, 255)
+EDIT_COLOR = (0, 0, 255)  # Màu đỏ khi đang chỉnh sửa/xoay
+
+# =========================
+# BIẾN TOÀN CỤC
+# =========================
+drawing = False
+ix, iy = -1, -1
+current_rect = None
+boxes = []  # format MỚI: (cls_id, cx, cy, w, h, angle)
+current_class = 0
+img_original = None
+image_files = []
+current_index = 0
+
+mouse_x, mouse_y = 0, 0
+hovered_box_idx = -1
+hovered_corner = -1
+resizing_box_idx = -1
+resizing_corner = -1
+
+display_scale = 1.0
+offset_x = 0
+offset_y = 0
+display_w = 0
+display_h = 0
+
+
+# =========================
+# TIỆN ÍCH HIỂN THỊ
+# =========================
+def compute_image_fit():
+    global display_scale, offset_x, offset_y, display_w, display_h
+    h, w = img_original.shape[:2]
+    canvas_x = SIDE_PAD
+    canvas_y = HEADER_H + TOP_PAD
+    canvas_w = APP_W - SIDE_PAD * 2
+    canvas_h = APP_H - HEADER_H - FOOTER_H - TOP_PAD - BOTTOM_PAD
+
+    scale = min(canvas_w / w, canvas_h / h)
+    display_w = int(w * scale)
+    display_h = int(h * scale)
+    display_scale = scale
+
+    offset_x = canvas_x + (canvas_w - display_w) // 2
+    offset_y = canvas_y + (canvas_h - display_h) // 2
+
+
+def image_to_screen(x, y):
+    sx = int(x * display_scale + offset_x)
+    sy = int(y * display_scale + offset_y)
+    return sx, sy
+
+
+def screen_to_image(x, y):
+    ix = int((x - offset_x) / display_scale)
+    iy = int((y - offset_y) / display_scale)
+    h, w = img_original.shape[:2]
+    ix = max(0, min(ix, w - 1))
+    iy = max(0, min(iy, h - 1))
+    return ix, iy
+
+
+def point_inside_image_area(x, y):
+    return (offset_x <= x <= offset_x + display_w) and (offset_y <= y <= offset_y + display_h)
+
+
+# =========================
+# TOÁN HỌC CHO BOX XOAY CHÉO (OBB)
+# =========================
+def update_obb_corner(rect, corner_idx, mx, my):
+    """ Tính toán lại Box khi kéo 1 góc của Box đang bị xoay chéo """
+    cx, cy, w, h, angle = rect
+    pts = cv2.boxPoints(((cx, cy), (w, h), angle))
+
+    # Góc đối diện sẽ được giữ cố định làm gốc tọa độ
+    fixed_pt = pts[(corner_idx + 2) % 4]
+
+    new_cx = (mx + fixed_pt[0]) / 2
+    new_cy = (my + fixed_pt[1]) / 2
+
+    dx = mx - new_cx
+    dy = my - new_cy
+
+    # Nghịch đảo góc xoay để tính lại Rộng/Dài
+    rad = math.radians(-angle)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+
+    local_dx = dx * cos_a - dy * sin_a
+    local_dy = dx * sin_a + dy * cos_a
+
+    new_w = max(5.0, abs(local_dx) * 2)
+    new_h = max(5.0, abs(local_dy) * 2)
+
+    return (new_cx, new_cy, new_w, new_h, angle)
+
+
+def check_hover_corners(mx, my):
+    threshold = 12
+    for i, box in enumerate(boxes):
+        cls_id, cx, cy, w, h, angle = box
+        pts = cv2.boxPoints(((cx, cy), (w, h), angle))
+
+        for c_idx, pt in enumerate(pts):
+            sx, sy = image_to_screen(pt[0], pt[1])
+            if math.hypot(mx - sx, my - sy) < threshold:
+                return i, c_idx
+    return -1, -1
+
+
+def check_hover_box(mx, my):
+    im_x, im_y = screen_to_image(mx, my)
+    for i in range(len(boxes) - 1, -1, -1):
+        cls_id, cx, cy, w, h, angle = boxes[i]
+        pts = cv2.boxPoints(((cx, cy), (w, h), angle))
+        if cv2.pointPolygonTest(np.array(pts, dtype=np.float32), (im_x, im_y), False) >= 0:
+            return i
+    return -1
+
+
+# =========================
+# LOAD / SAVE LABEL
+# =========================
+def get_label_path(image_path):
+    return OUTPUT_FOLDER / f"{Path(image_path).stem}.txt"
+
+
+def save_yolo_label(image_path, boxes):
+    image = cv2.imread(str(image_path))
+    img_h, img_w = image.shape[:2]
+    txt_path = get_label_path(image_path)
+
+    with open(txt_path, "w", encoding="utf-8") as f:
+        for cls_id, cx, cy, w, h, angle in boxes:
+            if USE_OBB_FORMAT:
+                # YOLO OBB format: (cls x1 y1 x2 y2 x3 y3 x4 y4)
+                pts = cv2.boxPoints(((cx, cy), (w, h), angle))
+                norm_pts = []
+                for pt in pts:
+                    nx = max(0.0, min(1.0, pt[0] / img_w))
+                    ny = max(0.0, min(1.0, pt[1] / img_h))
+                    norm_pts.extend([nx, ny])
+                line = f"{cls_id} " + " ".join([f"{n:.6f}" for n in norm_pts]) + "\n"
+            else:
+                # YOLO Thẳng format (Cắt viền ngoài của box chéo)
+                pts = cv2.boxPoints(((cx, cy), (w, h), angle))
+                x_coords = [p[0] for p in pts]
+                y_coords = [p[1] for p in pts]
+                fw = max(x_coords) - min(x_coords)
+                fh = max(y_coords) - min(y_coords)
+                fcx = min(x_coords) + fw / 2
+                fcy = min(y_coords) + fh / 2
+                line = f"{cls_id} {fcx / img_w:.6f} {fcy / img_h:.6f} {fw / img_w:.6f} {fh / img_h:.6f}\n"
+            f.write(line)
+
+    print(f"[SAVED] {txt_path.name}")
+
+
+def load_yolo_label(image_path, image_shape):
+    label_path = get_label_path(image_path)
+    loaded_boxes = []
+    if not label_path.exists(): return loaded_boxes
+
+    img_h, img_w = image_shape[:2]
+    try:
+        with open(label_path, "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) == 5:
+                    cls_id = int(parts[0])
+                    xc, yc, bw, bh = map(float, parts[1:])
+                    loaded_boxes.append((cls_id, xc * img_w, yc * img_h, bw * img_w, bh * img_h, 0.0))
+                elif len(parts) == 9:
+                    cls_id = int(parts[0])
+                    pts = np.array([float(p) for p in parts[1:]]).reshape(4, 2)
+                    pts[:, 0] *= img_w
+                    pts[:, 1] *= img_h
+                    rect = cv2.minAreaRect(np.float32(pts))
+                    loaded_boxes.append((cls_id, rect[0][0], rect[0][1], rect[1][0], rect[1][1], rect[2]))
+    except Exception as e:
+        print(f"[ERROR] Không load được label {label_path.name}: {e}")
+    return loaded_boxes
+
+
+# =========================
+# DRAWING EVENT LOOP
+# =========================
+def draw_rectangle(event, x, y, flags, param):
+    global ix, iy, drawing, current_rect, boxes, current_class
+    global mouse_x, mouse_y, hovered_box_idx, hovered_corner
+    global resizing_box_idx, resizing_corner
+
+    mouse_x, mouse_y = x, y
+
+    if event == cv2.EVENT_MOUSEMOVE:
+        if drawing:
+            mx, my = screen_to_image(x, y)
+            current_rect = (ix, iy, mx, my)
+        elif resizing_box_idx != -1:
+            mx, my = screen_to_image(x, y)
+            new_rect = update_obb_corner(boxes[resizing_box_idx][1:], resizing_corner, mx, my)
+            boxes[resizing_box_idx] = (boxes[resizing_box_idx][0], *new_rect)
+        else:
+            hovered_box_idx, hovered_corner = check_hover_corners(x, y)
+            if hovered_box_idx == -1:
+                hovered_box_idx = check_hover_box(x, y)
+
+    elif event == cv2.EVENT_LBUTTONDOWN:
+        if hovered_corner != -1:
+            resizing_box_idx = hovered_box_idx
+            resizing_corner = hovered_corner
+        elif point_inside_image_area(x, y):
+            drawing = True
+            ix, iy = screen_to_image(x, y)
+            current_rect = (ix, iy, ix, iy)
+
+    elif event == cv2.EVENT_LBUTTONUP:
+        if drawing:
+            drawing = False
+            mx, my = screen_to_image(x, y)
+            w = abs(mx - ix)
+            h = abs(my - iy)
+            cx = (ix + mx) / 2
+            cy = (iy + my) / 2
+            if w > 5 and h > 5:
+                boxes.append((current_class, cx, cy, w, h, 0.0))
+            current_rect = None
+
+        elif resizing_box_idx != -1:
+            resizing_box_idx = -1
+            resizing_corner = -1
+
+    elif event == cv2.EVENT_RBUTTONDOWN:
+        idx_to_delete = check_hover_box(x, y)
+        if idx_to_delete != -1:
+            boxes.pop(idx_to_delete)
+            hovered_box_idx, hovered_corner = -1, -1
+
+
+# =========================
+# HIỂN THỊ APP
+# =========================
+def refresh_display(image_path):
+    compute_image_fit()
+    app = np.full((APP_H, APP_W, 3), BG_COLOR, dtype=np.uint8)
+
+    cv2.rectangle(app, (0, 0), (APP_W, HEADER_H), PANEL_COLOR, -1)
+    cv2.rectangle(app, (0, APP_H - FOOTER_H), (APP_W, APP_H), PANEL_COLOR, -1)
+
+    canvas_x, canvas_y = SIDE_PAD, HEADER_H + TOP_PAD
+    canvas_w, canvas_h = APP_W - SIDE_PAD * 2, APP_H - HEADER_H - FOOTER_H - TOP_PAD - BOTTOM_PAD
+    cv2.rectangle(app, (canvas_x, canvas_y), (canvas_x + canvas_w, canvas_y + canvas_h), (50, 50, 60), -1)
+
+    resized = cv2.resize(img_original, (display_w, display_h))
+    app[offset_y:offset_y + display_h, offset_x:offset_x + display_w] = resized
+
+    for i, (cls_id, cx, cy, w, h, angle) in enumerate(boxes):
+        pts = cv2.boxPoints(((cx, cy), (w, h), angle))
+        screen_pts = []
+        for pt in pts:
+            sx, sy = image_to_screen(pt[0], pt[1])
+            screen_pts.append([sx, sy])
+        screen_pts = np.array(screen_pts, np.int32)
+
+        is_editing = (i == resizing_box_idx or i == hovered_box_idx)
+        b_color = EDIT_COLOR if is_editing else BOX_COLOR
+        thickness = 2 if not is_editing else 3
+
+        cv2.polylines(app, [screen_pts], True, b_color, thickness)
+
+        if is_editing:
+            for spt in screen_pts:
+                cv2.circle(app, tuple(spt), 5, b_color, -1)
+
+        label_pos = screen_pts[np.argmin(screen_pts[:, 1])]
+        cv2.putText(app, f"{i + 1}. {CLASSES[cls_id]}", (label_pos[0], max(label_pos[1] - 8, HEADER_H + 20)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, b_color, 2)
+
+    if current_rect is not None:
+        ix, iy, mx, my = current_rect
+        sx1, sy1 = image_to_screen(ix, iy)
+        sx2, sy2 = image_to_screen(mx, my)
+        cv2.rectangle(app, (min(sx1, sx2), min(sy1, sy2)), (max(sx1, sx2), max(sy1, sy2)), DRAW_COLOR, 2)
+        cv2.putText(app, f"Current: {CLASSES[current_class]}", (min(sx1, sx2), max(min(sy1, sy2) - 8, HEADER_H + 20)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, DRAW_COLOR, 2)
+
+    if point_inside_image_area(mouse_x, mouse_y):
+        cv2.line(app, (mouse_x, offset_y), (mouse_x, offset_y + display_h), (255, 255, 255), 1)
+        cv2.line(app, (offset_x, mouse_y), (offset_x + display_w, mouse_y), (255, 255, 255), 1)
+
+    status = "LABELED (OBB)" if get_label_path(image_path).exists() else "UNLABELED"
+    cv2.putText(app, f"{Path(image_path).name}", (30, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, TEXT_COLOR, 2)
+    cv2.putText(app, f"[{current_index + 1}/{len(image_files)}]  Status: {status}  |  Boxes: {len(boxes)}", (30, 58),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, SUBTEXT_COLOR, 1)
+    cv2.putText(app, f"Class hien tai: {current_class} = {CLASSES[current_class]}", (30, 82), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, ACCENT_COLOR, 1)
+
+    cv2.putText(app, "CHON BENH: Phim [0-9] | LUU: Phim [S] | TIEP/LUI: Phim [N]/[B]", (30, APP_H - 45),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, ACCENT_COLOR, 1)
+    cv2.putText(app, "VE BOX: Giu chuot trai | XOAY CHEO BOX: Tro chuot vao box -> Bam phim [R] hoac [E]",
+                (30, APP_H - 18), cv2.FONT_HERSHEY_SIMPLEX, 0.6, SUBTEXT_COLOR, 1)
+
+    return app
+
+
+def load_image_by_index(index):
+    global img_original, boxes, current_rect, current_class, current_index
+    if index < 0 or index >= len(image_files): return False
+
+    current_index = index
+    image_path = image_files[current_index]
+    img_original = cv2.imread(str(image_path))
+    if img_original is None: return False
+
+    current_rect = None
+    boxes = load_yolo_label(image_path, img_original.shape)
+    return True
+
+
+# =========================
+# MAIN
+# =========================
+def rename_images(folder, prefix="image", start_index=2001):
+    pass  # Rút gọn ở UI code
+
+
+def main():
+    global image_files, current_index, boxes, current_class
+
+    OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    image_files = sorted([f for f in IMAGE_FOLDER.iterdir() if f.suffix.lower() in VALID_EXTS])
+    if not image_files:
+        print("Không tìm thấy ảnh!")
+        return
+
+    current_index = 0
+    if SKIP_LABELED_IMAGES:
+        for i, f in enumerate(image_files):
+            if not get_label_path(f).exists():
+                current_index = i
+                break
+
+    if not load_image_by_index(current_index): return
+
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(WINDOW_NAME, APP_W, APP_H)
+    cv2.setMouseCallback(WINDOW_NAME, draw_rectangle)
+
+    while True:
+        frame = refresh_display(str(image_files[current_index]))
+        cv2.imshow(WINDOW_NAME, frame)
+
+        key = cv2.waitKey(20) & 0xFF
+        if ord('0') <= key <= ord('9'):
+            selected = key - ord('0')
+            if selected in CLASSES:
+                current_class = selected
+
+        # LOGIC XOAY BOX (ROTATION)
+        elif key == ord('r') or key == ord('R'):
+            if hovered_box_idx != -1:
+                cls_id, cx, cy, w, h, angle = boxes[hovered_box_idx]
+                boxes[hovered_box_idx] = (cls_id, cx, cy, w, h, angle + 5)
+        elif key == ord('e') or key == ord('E'):
+            if hovered_box_idx != -1:
+                cls_id, cx, cy, w, h, angle = boxes[hovered_box_idx]
+                boxes[hovered_box_idx] = (cls_id, cx, cy, w, h, angle - 5)
+
+        elif key == ord('c'):
+            boxes = []
+        elif key == ord('s'):
+            save_yolo_label(image_files[current_index], boxes)
+            nxt = current_index + 1
+            while nxt < len(image_files):
+                if not SKIP_LABELED_IMAGES or not get_label_path(image_files[nxt]).exists(): break
+                nxt += 1
+            if nxt < len(image_files):
+                load_image_by_index(nxt)
+            else:
+                print("Hết ảnh!"); break
+        elif key == ord('n'):
+            if current_index + 1 < len(image_files): load_image_by_index(current_index + 1)
+        elif key == ord('b'):
+            if current_index - 1 >= 0: load_image_by_index(current_index - 1)
+        elif key == ord('q') or key == 27:  # Q or ESC
+            break
+
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()
+
+
+========================================================================================================================
+FILE: lab.py
+========================================================================================================================
+
+import os
+import cv2
+import random
+import glob
+from ultralytics import YOLO
+
+# ==========================================
+# CẤU HÌNH ĐƯỜNG DẪN LOCAL
+# ==========================================
+TRAINED_MODEL_PATH = r'model_detion_v5.pt'
+TEST_IMAGES_DIR = r'D:\Dreamer\python\project\dashboard'
+
+# ==========================================
+# THAM SỐ HIỂN THỊ
+# ==========================================
+SCALE_DISPLAY = 1.5   # Phóng to ảnh (1.5 = 150%)
+WINDOW_WIDTH = 1200
+WINDOW_HEIGHT = 600
+
+# ==========================================
+# CHƯƠNG TRÌNH NHẬN DIỆN VÀ DEBUG
+# ==========================================
+def main():
+    if not os.path.exists(TRAINED_MODEL_PATH):
+        print(f"❌ LỖI: Không tìm thấy model tại {TRAINED_MODEL_PATH}")
+        return
+
+    print(f"✅ Đã load thành công model: {TRAINED_MODEL_PATH}")
+    trained_model = YOLO(TRAINED_MODEL_PATH)
+
+    # Lấy danh sách ảnh
+    test_images = glob.glob(os.path.join(TEST_IMAGES_DIR, '*.jpg'))
+
+    if len(test_images) == 0:
+        print(f"❌ LỖI: Không tìm thấy ảnh test nào trong thư mục {TEST_IMAGES_DIR}!")
+        return
+
+    test_img = random.choice(test_images)
+    print(f"\n📷 Đang test trên ảnh: {test_img}")
+
+    # Chạy nhận diện
+    predict_results = trained_model.predict(
+        source=test_img,
+        conf=0.1,  # Ngưỡng tự tin (confidence threshold)
+        save=False
+    )
+
+    print("\n" + "=" * 50)
+    print("--- CHI TIẾT NHẬN DIỆN (DEBUG LOCAL) ---")
+
+    result = predict_results[0]
+    boxes = result.boxes
+
+    if len(boxes) == 0:
+        print("🌿 Khoẻ mạnh! Không tìm thấy bệnh nào trong ảnh này.")
+    else:
+        for i, box in enumerate(boxes):
+            cls_id = int(box.cls[0])
+            conf = float(box.conf[0])
+            class_name = trained_model.names[cls_id]
+            coords = [int(c) for c in box.xyxy[0].tolist()]
+
+            print(f"[{i + 1}] 🎯 Nhãn: {class_name:15} | 🧠 Tự tin: {conf * 100:.1f}% | 📍 Tọa độ Box: {coords}")
+
+    print("=" * 50 + "\n")
+
+    # Vẽ bbox lên ảnh
+    res_plotted = result.plot()
+
+    # ==========================================
+    # PHÓNG TO ẢNH
+    # ==========================================
+    resized_image = cv2.resize(
+        res_plotted,
+        None,
+        fx=SCALE_DISPLAY,
+        fy=SCALE_DISPLAY,
+        interpolation=cv2.INTER_LINEAR
+    )
+
+    # ==========================================
+    # LƯU ẢNH OUTPUT (BẢN TO)
+    # ==========================================
+    debug_output_path = "debug_result_view.jpg"
+    cv2.imwrite(debug_output_path, resized_image)
+    print(f"💾 Đã lưu ảnh kết quả tại: {os.path.abspath(debug_output_path)}")
+
+    # ==========================================
+    # HIỂN THỊ CỬA SỔ (RESIZE ĐƯỢC)
+    # ==========================================
+    window_name = "Ket qua Nhan dien AI - YOLOv8"
+
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.imshow(window_name, resized_image)
+    cv2.resizeWindow(window_name, WINDOW_WIDTH, WINDOW_HEIGHT)
+
+    print("🖼️ Mở cửa sổ xem ảnh. Bấm phím bất kỳ để đóng...")
+    cv2.waitKey(0)
+    cv2.destroyAllWindows()
+
+
+if __name__ == '__main__':
+    main()
+
+
+========================================================================================================================
+FILE: requirements.txt
+========================================================================================================================
+
+Flask==3.1.3
+flask-login==0.6.3
+requests==2.32.5
+numpy==2.2.6
+opencv-python==4.12.0.88
+Pillow==12.1.1
+albumentations==2.0.8
+scipy==1.15.1
+# Optional: scikit-image can help with some image ops
+# scikit-image==0.25.2
+
+
+========================================================================================================================
+FILE: resize.py
+========================================================================================================================
+
+import os
+from pathlib import Path
+from PIL import Image, ImageOps
+
+# =========================
+# CONFIG
+# =========================
+INPUT_DIR = r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\origin_pic_for_draw\images"      # thư mục ảnh gốc
+OUTPUT_DIR = r"D:\Dreamer\dataset\SELECTED_ITEM_FOR_DATASET\origin_pic_for_draw\img_resize"    # thư mục ảnh sau resize
+
+TARGET_SIZE = (640, 640)
+
+# MODE:
+# "crop" = resize rồi crop giữa để full 640x640 (khuyên dùng cho training)
+# "pad"  = resize vừa khung rồi thêm viền để đủ 640x640 (không mất nội dung)
+RESIZE_MODE = "crop"
+
+# OUTPUT FORMAT:
+# "same" = giữ nguyên định dạng ảnh gốc
+# "jpg"  = xuất toàn bộ thành JPG
+# "png"  = xuất toàn bộ thành PNG
+OUTPUT_FORMAT = "same"
+
+# Chất lượng đồng nhất
+JPG_QUALITY = 95        # 85-95 là ổn, 95 đẹp hơn
+PNG_COMPRESS_LEVEL = 1  # 0-9, càng thấp càng ít nén hơn
+
+# Màu padding khi dùng mode "pad"
+PAD_COLOR = (0, 0, 0)   # đen, có thể đổi (114,114,114) kiểu YOLO
+
+# Nếu muốn bỏ qua file đã resize từ trước
+SKIP_IF_EXISTS = True
+
+SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+# =========================
+# HELPER
+# =========================
+def resize_crop(img, size):
+    """Resize để phủ kín rồi crop giữa."""
+    return ImageOps.fit(img, size, method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
+
+
+def resize_pad(img, size, color=(0, 0, 0)):
+    """Resize vừa khung rồi thêm padding để đủ size."""
+    img.thumbnail(size, Image.Resampling.LANCZOS)
+
+    new_img = Image.new("RGB", size, color)
+    x = (size[0] - img.width) // 2
+    y = (size[1] - img.height) // 2
+    new_img.paste(img, (x, y))
+    return new_img
+
+
+def convert_for_save(img, out_ext):
+    """
+    Chuẩn hóa mode ảnh trước khi save:
+    - JPG không hỗ trợ alpha -> chuyển RGB
+    - PNG có thể giữ RGBA nếu muốn
+    """
+    if out_ext in [".jpg", ".jpeg"]:
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode == "P":
+                img = img.convert("RGBA")
+            bg.paste(img, mask=img.split()[-1] if img.mode in ("RGBA", "LA") else None)
+            return bg
+        return img.convert("RGB")
+    else:
+        if img.mode not in ("RGB", "RGBA"):
+            return img.convert("RGBA")
+        return img
+
+
+def get_output_ext(input_ext):
+    if OUTPUT_FORMAT == "same":
+        if input_ext == ".jpeg":
+            return ".jpg"
+        if input_ext == ".bmp":
+            return ".png"   # bmp output hơi vô nghĩa, đổi sang png
+        if input_ext == ".webp":
+            return ".jpg"   # webp nhiều tool đọc không ổn, đổi jpg cho đồng bộ
+        return input_ext
+    elif OUTPUT_FORMAT == "jpg":
+        return ".jpg"
+    elif OUTPUT_FORMAT == "png":
+        return ".png"
+    else:
+        return ".jpg"
+
+
+# =========================
+# MAIN
+# =========================
+def process_images():
+    input_path = Path(INPUT_DIR)
+    output_path = Path(OUTPUT_DIR)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    files = [f for f in input_path.rglob("*") if f.suffix.lower() in SUPPORTED_EXTS]
+
+    if not files:
+        print(f"❌ Không tìm thấy ảnh nào trong: {INPUT_DIR}")
+        return
+
+    total = len(files)
+    success = 0
+    skipped = 0
+    failed = 0
+
+    print(f"🔍 Tìm thấy {total} ảnh")
+    print(f"📦 Resize mode: {RESIZE_MODE}")
+    print(f"🖼️ Output format: {OUTPUT_FORMAT}")
+    print(f"🎯 Target size: {TARGET_SIZE[0]}x{TARGET_SIZE[1]}")
+    print("-" * 50)
+
+    for idx, file in enumerate(files, 1):
+        try:
+            rel_path = file.relative_to(input_path)
+            out_ext = get_output_ext(file.suffix.lower())
+
+            out_file = output_path / rel_path.with_suffix(out_ext)
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+
+            if SKIP_IF_EXISTS and out_file.exists():
+                skipped += 1
+                print(f"[{idx}/{total}] ⏭️ Bỏ qua: {file.name}")
+                continue
+
+            with Image.open(file) as img:
+                # Sửa EXIF orientation (ảnh chụp điện thoại rất hay bị xoay sai)
+                img = ImageOps.exif_transpose(img)
+
+                # Chuẩn hóa mode trước xử lý
+                if img.mode not in ("RGB", "RGBA"):
+                    img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+
+                # Resize
+                if RESIZE_MODE == "crop":
+                    processed = resize_crop(img, TARGET_SIZE)
+                elif RESIZE_MODE == "pad":
+                    if img.mode == "RGBA":
+                        img = img.convert("RGB")
+                    processed = resize_pad(img, TARGET_SIZE, PAD_COLOR)
+                else:
+                    raise ValueError("RESIZE_MODE phải là 'crop' hoặc 'pad'")
+
+                # Convert trước save
+                processed = convert_for_save(processed, out_ext)
+
+                # Save
+                if out_ext in [".jpg", ".jpeg"]:
+                    processed.save(
+                        out_file,
+                        quality=JPG_QUALITY,
+                        optimize=True,
+                        subsampling=0
+                    )
+                elif out_ext == ".png":
+                    processed.save(
+                        out_file,
+                        compress_level=PNG_COMPRESS_LEVEL,
+                        optimize=True
+                    )
+                else:
+                    processed.save(out_file)
+
+            success += 1
+            print(f"[{idx}/{total}] ✅ Xong: {file.name} -> {out_file.name}")
+
+        except Exception as e:
+            failed += 1
+            print(f"[{idx}/{total}] ❌ Lỗi: {file.name} | {e}")
+
+    print("\n" + "=" * 50)
+    print("🎉 HOÀN TẤT")
+    print(f"✅ Thành công: {success}")
+    print(f"⏭️ Bỏ qua: {skipped}")
+    print(f"❌ Lỗi: {failed}")
+    print(f"📁 Ảnh output nằm tại: {OUTPUT_DIR}")
+
+
+if __name__ == "__main__":
+    process_images()
+

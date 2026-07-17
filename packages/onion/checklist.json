@@ -1,0 +1,37 @@
+{
+  "color_change": {
+    "title": "Hệ thống phát hiện màu sắc bất thường. Bạn thấy dấu hiệu nào dưới đây?",
+    "symptoms": [
+      {
+        "id": "purple_brown_spots",
+        "label": "Lá có đốm hình bầu dục màu tím hoặc nâu",
+        "disease_mapping": { "purple_blotch": 0.8 }
+      },
+      {
+        "id": "yellow_base",
+        "label": "Gốc cây/Lá ngả vàng nhạt",
+        "disease_mapping": { "root_rot": 0.6, "wilting": 0.3 }
+      },
+      {
+        "id": "white_powder",
+        "label": "Có lớp bột trắng bám trên lá",
+        "disease_mapping": { "pest_damage": 0.7 }
+      }
+    ]
+  },
+  "shape_change": {
+    "title": "Hệ thống phát hiện hình dáng cây bị biến dạng. Bạn thấy gì?",
+    "symptoms": [
+      {
+        "id": "leaf_bend",
+        "label": "Lá bị gập, gãy gục xuống",
+        "disease_mapping": { "wilting": 0.6, "root_rot": 0.2 }
+      },
+      {
+        "id": "soft_bulb",
+        "label": "Củ hành bị mềm nhũn, có nước chảy ra",
+        "disease_mapping": { "root_rot": 0.9 }
+      }
+    ]
+  }
+}
